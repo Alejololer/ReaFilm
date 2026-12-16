@@ -18,6 +18,7 @@ uniform highp sampler2D uShading;  // lens shading gain per CFA position (.rgba 
 ivec2 sz, P;
 float mx = 0.0;          // brightest raw value of the normal frame in the 5x5 window
 vec2 sum = vec2(0.0);    // 3x3 sums: .x normal frame, .y short frame scaled to the normal exposure
+vec3 sumC = vec3(0.0), nC = vec3(0.0);   // 3x3 short frame per channel (sensor units, before the ratio)
 
 int cfaIdx(ivec2 q) { return (q.x & 1) + 2 * (q.y & 1); }
 
@@ -33,7 +34,12 @@ float raw(ivec2 q) {
     vec2 ts = vec2(textureSize(uShading, 0));
     vec2 uv = (vec2(q) / vec2(sz) * (ts - 1.0) + 0.5) / ts;
     float g = textureLod(uShading, uv, 0.0)[i];
-    if (max(abs(q.x - P.x), abs(q.y - P.y)) <= 1) sum += vec2(v, s) * g;   // 3x3 keeps thin lines (cables)
+    if (max(abs(q.x - P.x), abs(q.y - P.y)) <= 1) {   // 3x3 keeps thin lines (cables)
+        sum += vec2(v, s) * g;
+        vec3 m = vec3(equal(ivec3(uCfa[i]), ivec3(0, 1, 2)));   // branchless: dynamic vec indexing was slow
+        sumC += m * s * g / max(uShortRatio, 1e-6);
+        nC += m;
+    }
     return v * g;
 }
 
@@ -82,7 +88,17 @@ void main() {
     // noise x16, and per-pixel short-frame colour drew yellow/green dots around lamps. Lamp flicker (60 Hz) can
     // put the short/normal ratio 25% off near a lamp: that only changes the light's brightness.
     // ponytail: no alignment; handheld shift between the 2 frames can misplace the extra energy by a few pixels
-    if (uShortRatio > 0.0) cam *= mix(1.0, max(1.0, sum.y / max(sum.x, 1e-4)), clipped);
+    if (uShortRatio > 0.0) {
+        cam *= mix(1.0, max(1.0, sum.y / max(sum.x, 1e-4)), clipped);
+        // Colour from the short frame only where it has real signal: a neon or a sunset sky is hundreds of DN
+        // there and keeps its colour; a lamp edge's weak channels (~15-20 DN, clipped at black so biased up)
+        // stay white. Flicker scales all channels together, so the short frame's channel ratios are safe even
+        // when its brightness ratio is off.
+        vec3 sc = sumC / max(nC, vec3(1.0));
+        float ok = smoothstep(0.05, 0.15, min(sc.r, min(sc.g, sc.b)));
+        vec3 col = sc * ((cam.r + cam.g + cam.b) / max(sc.r + sc.g + sc.b, 1e-6));
+        cam = mix(cam, col, ok * clipped);
+    }
     vec3 scene = max(uCamToScene * cam, vec3(0.0)) * uGain;
     imageStore(uOut, p, vec4(scene, 1.0));
 }

@@ -37,3 +37,7 @@ Todo esto está en el commit inicial. No hay commits por separado; para revertir
 ## Desde el registro
 
 (cada entrada con su commit)
+
+| Commit | Tipo | Qué | Por qué / efecto visible | Versión exacta (Extra Pro) |
+|---|---|---|---|---|
+| ver `git log -- app/src/main/assets/shaders/demosaic.comp` | mejora | Fusión HDR: el color de la luz quemada sale del disparo corto **solo si tiene señal** (canal más débil del promedio 3×3 entre 0,05 y 0,15 del blanco); si no, blanco | Un neón o un cielo quemado vuelven a tener color; el borde de una farola (~15–20 DN, sesgado por el corte en negro) sigue blanco y sin puntos. Probado: farola 183151 sin puntos, letrero 182306 igual, cielo 111111 igual (223 contra 222). +1 ms | — |
