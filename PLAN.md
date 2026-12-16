@@ -37,7 +37,11 @@ Fecha: 2026-12-16
      - **Halo:** con fondo oscuro (lámpara contra el follaje) la fuerza 1 da un resplandor naranja-rojo visible sobre la pared y el árbol; 2 se ve exagerado. Se queda 1. Con cielo de atardecer apenas se nota (rojo sobre azul claro tira a blanco), igual que en la película real. **Sin referencia real todavía:** confirmar con fotos de noche cerrada.
      - Gran parte del resplandor alrededor de las farolas ya está en el RAW (con halo 0): es brillo del lente del teléfono y, en algunas tomas, del vidrio de la ventana. Para pruebas de halo, tomar sin vidrio delante.
      - GPU 51–58 ms por foto de 12,5 MP con todo.
-  9. **Siguiente:** fotos de noche cerrada sin vidrio (confirmar el halo) y la Fase 2b (prueba justa contra filtro).
+  9. ✅ **Fotos de noche (3, 18:45, ISO 1175–2742)**, todas las películas en `samples/out/noche_8_peliculas.jpg`:
+     - **Halo:** con fondo oscuro se ve como en la película: rosado-rojo alrededor de una luz roja y cálido alrededor de los faros. Se queda en 1.
+     - **Luces de color quemadas:** el umbral de señal para el color del disparo corto dibujaba parches de borde duro en una caja de luz verde. Se quitó: dentro de lo quemado el color siempre sale del corto y el color a ¼ limpia el ruido. Una caja verde muy sobreexpuesta sale amarilla con centro blanco en Retrato 400 (la capa roja también se expone); verde en Oro y Fénix. **Por confirmar** contra spektrafilm o fotos reales de neón.
+     - Detalle de cada cambio en [CAMBIOS.md](CAMBIOS.md).
+  10. **Siguiente:** la Fase 2b (prueba justa contra filtro) y la comparación con spektrafilm en la PC.
   7. Cámara mínima en la app ✅ (visor + disparador; guarda `foto_<fecha>.dng` + `_short.dng`). Se usa para tomar las fotos de prueba.
   5. **Prueba justa contra filtro** (ver Fase 2b).
 
@@ -104,9 +108,9 @@ Cómo se decide: cada atajo se compara A/B contra la versión exacta, renderizad
 | Halo con pirámide en vez de kernel exacto | La forma del anillo puede ser algo más suave | **Medir** contra FFT en la Fase 2; si no pasa el umbral, más niveles o kernel exacto |
 | fp16 en la GPU | Bandas mínimas, que el grano disimula | Se queda |
 | Demosaic bilineal | Sí: bordes suaves y franjas de color | ✅ Reemplazado por Malvar-He-Cutler, sin costo medible |
-| Recorte de luces estilo dcraw | Neones saturados pierden color antes de pasar a blanco | Solo actúa si también satura el frame corto del bracket; el resto lo recupera la fusión HDR |
+| Recorte de luces estilo dcraw | Neones saturados pierden color antes de pasar a blanco | Solo actúa si también satura el frame corto del bracket; el resto lo recupera la fusión HDR (color del frame corto) |
 | Fusión HDR sin alinear | Bordes dobles si la mano se mueve entre los 2 frames (33 ms) | Sin bordes dobles visibles en la foto de la ventana; alinear solo si aparece |
-| Fusión HDR solo de intensidad | Las luces quemadas pierden su color (salen blancas) | Se queda: tomar el color del frame corto dibujaba puntos de colores (ruido ×16) |
+| Color de luces quemadas del frame corto promediado 3×3 | Pierde detalle fino de color dentro de la luz | Se queda: el color por píxel dibujaba puntos (ruido ×16); el resto lo limpia el color a ¼ |
 | Color a ¼ de resolución (quita el ruido de color) | Bordes de color se corren ~4 px a 12 MP | Se queda: no se ve de día en bordes finos; de noche quita el moteado |
 | Vista previa a menos resolución | Solo en el visor | Se queda; la foto final es a resolución completa |
 
