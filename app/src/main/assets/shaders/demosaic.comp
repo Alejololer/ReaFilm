@@ -82,22 +82,21 @@ void main() {
     // Values can exceed 1 now (shading gain), so the white is scaled to the brightest channel.
     float clipped = smoothstep(0.92, 0.99, mx);
     cam = mix(cam, min(cam, uClipWhite * max(cam.r, max(cam.g, cam.b))), clipped);
-    // HDR merge, intensity only: inside clipped lights the colour stays the normal frame's (white, above) and the
-    // short frame only says how much brighter the light really is (sum of its 3x3 samples), so the halo gets the
-    // true energy. Its colour is not used: the short frame is 16x darker, its weak channels are a few DN of
-    // noise x16, and per-pixel short-frame colour drew yellow/green dots around lamps. Lamp flicker (60 Hz) can
-    // put the short/normal ratio 25% off near a lamp: that only changes the light's brightness.
+    // HDR merge inside clipped lights: the short frame says how much brighter the light really is (3x3 sum),
+    // so the halo gets the true energy. Lamp flicker (60 Hz) can put the short/normal ratio 25% off near a lamp:
+    // that only changes the light's brightness. Per-pixel short-frame colour (MHC) drew yellow/green dots around
+    // lamps: the short frame is 16x darker, its weak channels are a few DN of noise x16.
     // ponytail: no alignment; handheld shift between the 2 frames can misplace the extra energy by a few pixels
     if (uShortRatio > 0.0) {
         cam *= mix(1.0, max(1.0, sum.y / max(sum.x, 1e-4)), clipped);
-        // Colour from the short frame only where it has real signal: a neon or a sunset sky is hundreds of DN
-        // there and keeps its colour; a lamp edge's weak channels (~15-20 DN, clipped at black so biased up)
-        // stay white. Flicker scales all channels together, so the short frame's channel ratios are safe even
-        // when its brightness ratio is off.
+        // Inside clipped areas the colour comes from the short frame (3x3 average per channel). Its noise is
+        // handled downstream by the quarter-res chroma in finish.comp. No signal gate: any gate switches
+        // between white and the real colour, and on a saturated sign that drew hard-edged patches (tried on the
+        // weakest channel, which whitened every saturated sign, then on the strongest one). Flicker scales all
+        // channels together, so the channel ratios are safe even when the brightness ratio is off.
         vec3 sc = sumC / max(nC, vec3(1.0));
-        float ok = smoothstep(0.05, 0.15, min(sc.r, min(sc.g, sc.b)));
         vec3 col = sc * ((cam.r + cam.g + cam.b) / max(sc.r + sc.g + sc.b, 1e-6));
-        cam = mix(cam, col, ok * clipped);
+        cam = mix(cam, col, clipped);
     }
     vec3 scene = max(uCamToScene * cam, vec3(0.0)) * uGain;
     imageStore(uOut, p, vec4(scene, 1.0));
