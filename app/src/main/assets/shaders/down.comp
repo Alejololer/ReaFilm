@@ -1,0 +1,19 @@
+// Dual-Kawase downsample (5 bilinear taps). Builds the pyramid for halation/diffusion.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+uniform highp sampler2D uSrc;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    vec2 h = 1.0 / vec2(textureSize(uSrc, 0));
+    vec4 c = texture(uSrc, uv) * 4.0
+           + texture(uSrc, uv + vec2(-h.x, -h.y))
+           + texture(uSrc, uv + vec2( h.x, -h.y))
+           + texture(uSrc, uv + vec2(-h.x,  h.y))
+           + texture(uSrc, uv + vec2( h.x,  h.y));
+    imageStore(uOut, p, c / 8.0);
+}

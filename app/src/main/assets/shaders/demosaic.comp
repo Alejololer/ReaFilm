@@ -1,0 +1,88 @@
+// Bayer uint16 -> scene-linear RGB. Malvar-He-Cutler (2004) gradient-corrected 5x5 demosaic.
+// No white balance on purpose: the film's spectral balance is the white balance.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+uniform highp usampler2D uBayer;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+uniform ivec4 uCfa;        // channel (0=R,1=G,2=B) at (0,0),(1,0),(0,1),(1,1)
+uniform vec4 uBlack;       // black level per CFA position
+uniform float uWhite;
+uniform mat3 uCamToScene;  // per photo, from the DNG color matrix
+uniform float uGain;       // exposure
+uniform vec3 uClipWhite;   // camera response to D65 white, max = 1 (from the DNG ColorMatrix)
+uniform highp usampler2D uShort;   // same scene, shorter exposure (bracket); ignored when uShortRatio == 0
+uniform float uShortRatio;         // exposure x ISO of the normal frame / of the short frame
+uniform highp sampler2D uShading;  // lens shading gain per CFA position (.rgba = idx 0..3), grid spans the frame
+
+
+ivec2 sz, P;
+float mx = 0.0;          // brightest raw value of the normal frame in the 5x5 window
+vec2 sum = vec2(0.0);    // 3x3 sums: .x normal frame, .y short frame scaled to the normal exposure
+
+int cfaIdx(ivec2 q) { return (q.x & 1) + 2 * (q.y & 1); }
+
+float raw(ivec2 q) {
+    // mirror at the edges keeps the CFA parity (-1 -> 1, w -> w-2)
+    q = abs(q);
+    q = min(q, 2 * (sz - 1) - q);
+    int i = cfaIdx(q);
+    float k = 1.0 / (uWhite - uBlack[i]);
+    float v = max(float(texelFetch(uBayer, q, 0).r) - uBlack[i], 0.0) * k;
+    float s = uShortRatio > 0.0 ? max(float(texelFetch(uShort, q, 0).r) - uBlack[i], 0.0) * k * uShortRatio : 0.0;
+    mx = max(mx, v);   // clipping is judged on the sensor value, before the shading gain
+    vec2 ts = vec2(textureSize(uShading, 0));
+    vec2 uv = (vec2(q) / vec2(sz) * (ts - 1.0) + 0.5) / ts;
+    float g = textureLod(uShading, uv, 0.0)[i];
+    if (max(abs(q.x - P.x), abs(q.y - P.y)) <= 1) sum += vec2(v, s) * g;   // 3x3 keeps thin lines (cables)
+    return v * g;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    P = p;
+
+    // ponytail: 21 texel fetches per pixel (x2 with the short frame); shared-memory tile if this pass shows up in the profile
+    float C  = raw(p);
+    float h1 = raw(p + ivec2(-1, 0)) + raw(p + ivec2(1, 0));
+    float v1 = raw(p + ivec2(0, -1)) + raw(p + ivec2(0, 1));
+    float h2 = raw(p + ivec2(-2, 0)) + raw(p + ivec2(2, 0));
+    float v2 = raw(p + ivec2(0, -2)) + raw(p + ivec2(0, 2));
+    float dg = raw(p + ivec2(-1, -1)) + raw(p + ivec2(1, -1)) + raw(p + ivec2(-1, 1)) + raw(p + ivec2(1, 1));
+
+    float nearClip = smoothstep(0.85, 0.95, mx);
+    int c = uCfa[cfaIdx(p)];
+    vec3 cam;
+    if (c == 1) {
+        // green site: colour of the horizontal neighbours vs the vertical ones
+        float hv = (5.0 * C + 4.0 * h1 - h2 - dg + 0.5 * v2) / 8.0;
+        float vv = (5.0 * C + 4.0 * v1 - v2 - dg + 0.5 * h2) / 8.0;
+        bool hIsRed = uCfa[cfaIdx(p + ivec2(1, 0))] == 0;
+        // next to clipped pixels the gradient terms are wrong (green/magenta zipper): fall back to bilinear there
+        hv = mix(hv, 0.5 * h1, nearClip);
+        vv = mix(vv, 0.5 * v1, nearClip);
+        cam = hIsRed ? vec3(hv, C, vv) : vec3(vv, C, hv);
+    } else {
+        float g = (4.0 * C + 2.0 * (h1 + v1) - (h2 + v2)) / 8.0;
+        float o = (6.0 * C + 2.0 * dg - 1.5 * (h2 + v2)) / 8.0;   // the opposite colour (R at B, B at R)
+        g = mix(g, 0.25 * (h1 + v1), nearClip);
+        o = mix(o, 0.25 * dg, nearClip);
+        cam = c == 0 ? vec3(C, g, o) : vec3(o, g, C);
+    }
+    cam = max(cam, vec3(0.0));
+    // Highlight clipping: once any channel saturates, cap the others at the white point so the area goes white,
+    // not magenta (green clips first on phone sensors). ponytail: dcraw-style clip; reconstruction later if needed.
+    // Values can exceed 1 now (shading gain), so the white is scaled to the brightest channel.
+    float clipped = smoothstep(0.92, 0.99, mx);
+    cam = mix(cam, min(cam, uClipWhite * max(cam.r, max(cam.g, cam.b))), clipped);
+    // HDR merge, intensity only: inside clipped lights the colour stays the normal frame's (white, above) and the
+    // short frame only says how much brighter the light really is (sum of its 3x3 samples), so the halo gets the
+    // true energy. Its colour is not used: the short frame is 16x darker, its weak channels are a few DN of
+    // noise x16, and per-pixel short-frame colour drew yellow/green dots around lamps. Lamp flicker (60 Hz) can
+    // put the short/normal ratio 25% off near a lamp: that only changes the light's brightness.
+    // ponytail: no alignment; handheld shift between the 2 frames can misplace the extra energy by a few pixels
+    if (uShortRatio > 0.0) cam *= mix(1.0, max(1.0, sum.y / max(sum.x, 1e-4)), clipped);
+    vec3 scene = max(uCamToScene * cam, vec3(0.0)) * uGain;
+    imageStore(uOut, p, vec4(scene, 1.0));
+}

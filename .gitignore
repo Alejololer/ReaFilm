@@ -1,0 +1,12 @@
+.gradle/
+build/
+local.properties
+.idea/
+.venv/
+samples/
+*.u16
+.kotlin/
+*.dng
+*.jks
+*.keystore
+keystore.properties

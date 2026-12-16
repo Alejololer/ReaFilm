@@ -1,0 +1,27 @@
+// Dual-Kawase upsample + weighted sum: acc_i = w_i * level_i + up(acc_{i+1}).
+// The weights shape the halo kernel as a sum of Gaussians (set from the radius in µm).
+layout(local_size_x = 16, local_size_y = 16) in;
+
+uniform highp sampler2D uLevel;   // pyramid level i
+uniform highp sampler2D uCoarse;  // acc_{i+1}
+uniform float uWeight;
+uniform float uHasCoarse;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    vec2 h = 0.5 / vec2(textureSize(uCoarse, 0));
+    vec4 up = texture(uCoarse, uv + vec2(-2.0 * h.x, 0.0))
+            + texture(uCoarse, uv + vec2( 2.0 * h.x, 0.0))
+            + texture(uCoarse, uv + vec2(0.0, -2.0 * h.y))
+            + texture(uCoarse, uv + vec2(0.0,  2.0 * h.y))
+            + 2.0 * (texture(uCoarse, uv + vec2(-h.x, -h.y))
+                   + texture(uCoarse, uv + vec2( h.x, -h.y))
+                   + texture(uCoarse, uv + vec2(-h.x,  h.y))
+                   + texture(uCoarse, uv + vec2( h.x,  h.y)));
+    vec4 c = texture(uLevel, uv) * uWeight + uHasCoarse * up / 12.0;
+    imageStore(uOut, p, c);
+}

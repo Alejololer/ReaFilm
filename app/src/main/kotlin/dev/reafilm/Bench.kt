@@ -1,0 +1,295 @@
+package dev.reafilm
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.opengl.EGL14
+import android.opengl.EGLConfig
+import android.opengl.EGLExt
+import android.opengl.GLES20.*
+import android.opengl.GLES30.*
+import android.opengl.GLES31.*
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.exp
+import kotlin.math.ln
+
+/** Runs the film pipeline on the GPU over `<name>.u16` + `<name>.json` and times each pass. */
+class Bench(private val ctx: Context) {
+    private val dir = ctx.getExternalFilesDir(null)!!
+
+    fun run(name: String, runs: Int, halo: Float = 1f, grain: Float = 1f, film: String = "portra400"): String {
+        initEgl()
+        val out = StringBuilder()
+        val ext = glGetString(GL_EXTENSIONS) ?: ""
+        out.appendLine("GL_VERSION: ${glGetString(GL_VERSION)}")
+        out.appendLine("GL_RENDERER: ${glGetString(GL_RENDERER)}")
+        out.appendLine("fp16 renderizable: ${"GL_EXT_color_buffer_half_float" in ext || "GL_EXT_color_buffer_float" in ext}")
+
+        val meta = JSONObject(File(dir, "$name.json").readText())
+        val w = meta.getInt("width")
+        val h = meta.getInt("height")
+        val raw = File(dir, "$name.u16").readBytes()
+        val bayerBuf = ByteBuffer.allocateDirect(raw.size).order(ByteOrder.LITTLE_ENDIAN).put(raw).also { it.flip() }
+        // Optional short-exposure bracket frame for the highlights.
+        val shortRatio = meta.optDouble("short_ratio", 0.0).toFloat()
+        val shortBuf = File(dir, "$name.short.u16").takeIf { shortRatio > 0f && it.exists() }?.readBytes()
+            ?.let { ByteBuffer.allocateDirect(it.size).order(ByteOrder.LITTLE_ENDIAN).put(it).also { b -> b.flip() } }
+        out.appendLine("imagen: ${w}x$h (${"%.1f".format(w * h / 1e6)} MP)")
+
+        // Film parameters in physical units (µm on a 36 mm frame), converted to pixels here.
+        val umPerPx = meta.optDouble("frame_mm", 36.0) * 1000.0 / w
+        // Film baked by tools/bakefilm.py: layer matrix, characteristic curves, print LUT.
+        val fm = JSONObject(ctx.assets.open("films/$film.json").bufferedReader().readText())
+        out.appendLine("película: ${fm.getString("film")} -> ${fm.getString("paper")}")
+        val haloRadiusUm = fm.getDouble("halo_radius_um")
+        // Grain from the datasheet: RMS granularity is σ(density)×1000 through a 48 µm aperture (area 1810 µm²).
+        // Selwyn: σ·√area is constant, and the area that averages independent noise is at least one dye cloud.
+        val rmsGranularity = fm.getDouble("rms_granularity")
+        val cloudUm = fm.getDouble("cloud_um")   // dye cloud Gaussian σ (~15 µm across)
+        val cloudArea = maxOf(umPerPx * umPerPx, 4 * Math.PI * cloudUm * cloudUm)
+        val grainSigma = (rmsGranularity / 1000 * Math.sqrt(1810.0 / cloudArea)).toFloat()  // in layer density
+        val cloudPx = cloudUm / umPerPx
+        // 3x3 Gaussian weights (centre, edge, corner), scaled so the blurred uniform noise (var 1/12) has variance 1
+        val cw = doubleArrayOf(1.0, exp(-0.5 / (cloudPx * cloudPx)), exp(-1.0 / (cloudPx * cloudPx)))
+        val cNorm = 1 / Math.sqrt((cw[0] * cw[0] + 4 * cw[1] * cw[1] + 4 * cw[2] * cw[2]) / 12)
+        val cloudW = cw.map { (it * cNorm).toFloat() }
+
+        val pDemosaic = program("demosaic.comp")
+        val pDown = program("down.comp")
+        val pUp = program("up.comp")
+        val pFinish = program("finish.comp")
+
+        val layerM = FloatArray(9) { fm.getJSONArray("layer_matrix").getDouble(it).toFloat() }
+        val curves = fm.getJSONArray("curves")
+        val curveBuf = ByteBuffer.allocateDirect(curves.length() * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (k in 0 until curves.length()) {
+            val row = curves.getJSONArray(k)
+            for (c in 0 until 3) curveBuf.put(row.getDouble(c).toFloat())
+            curveBuf.put(1f)
+        }
+        curveBuf.flip()
+        val texCurves = tex(curves.length(), 1, GL_RGBA16F, linear = true)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, curves.length(), 1, GL_RGBA, GL_FLOAT, curveBuf)
+        val dMax = fm.getJSONArray("d_max")
+        val lutN = fm.getInt("lut_size")
+        val lutBytes = ctx.assets.open("films/$film.lut").readBytes()
+        val texPrint = IntArray(1).also { glGenTextures(1, it, 0) }[0]
+        glBindTexture(GL_TEXTURE_3D, texPrint)
+        glTexStorage3D(GL_TEXTURE_3D, 1, GL_RGBA8, lutN, lutN, lutN)
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+        glTexSubImage3D(GL_TEXTURE_3D, 0, 0, 0, 0, lutN, lutN, lutN, GL_RGBA, GL_UNSIGNED_BYTE,
+            ByteBuffer.allocateDirect(lutBytes.size).put(lutBytes).also { it.flip() })
+        for (pn in intArrayOf(GL_TEXTURE_MIN_FILTER, GL_TEXTURE_MAG_FILTER)) glTexParameteri(GL_TEXTURE_3D, pn, GL_LINEAR)
+        for (pn in intArrayOf(GL_TEXTURE_WRAP_S, GL_TEXTURE_WRAP_T, GL_TEXTURE_WRAP_R)) glTexParameteri(GL_TEXTURE_3D, pn, GL_CLAMP_TO_EDGE)
+
+        val texBayer = tex(w, h, GL_R16UI, linear = false)
+        val texShort = if (shortBuf != null) tex(w, h, GL_R16UI, linear = false) else tex(1, 1, GL_R16UI, linear = false)
+        val texExp = tex(w, h, GL_RGBA16F, linear = true)
+        val levels = 7
+        val sizes = ArrayList<Pair<Int, Int>>()
+        var lw = w; var lh = h
+        repeat(levels) { lw = maxOf(1, (lw + 1) / 2); lh = maxOf(1, (lh + 1) / 2); sizes += lw to lh }
+        val pyr = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
+        val acc = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
+        val texOut = tex(w, h, GL_RGBA8, linear = false)
+        // Lens shading gain map, one channel per CFA position; 1x1 of ones when the photo has none.
+        val sh = meta.optJSONObject("shading")
+        val shW = sh?.getInt("w") ?: 1
+        val shH = sh?.getInt("h") ?: 1
+        val shBuf = ByteBuffer.allocateDirect(shW * shH * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (k in 0 until shW * shH) for (i in 0 until 4)
+            shBuf.put(sh?.getJSONArray("maps")?.getJSONArray(i)?.getDouble(k)?.toFloat() ?: 1f)
+        shBuf.flip()
+        val texShading = tex(shW, shH, GL_RGBA16F, linear = true)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, shW, shH, GL_RGBA, GL_FLOAT, shBuf)
+
+        // Halo kernel as a sum of Gaussians: center the weights on the pyramid level whose blur ≈ radius.
+        val center = ln(haloRadiusUm / umPerPx) / ln(2.0)
+        val weights = (1..levels).map { i -> exp(-0.5 * ((i - center) / 0.8).let { it * it }) }
+        val wSum = weights.sum()
+
+        val cfa = meta.getJSONArray("cfa").let { a -> IntArray(4) { a.getInt(it) } }
+        val black = meta.getJSONArray("black").let { a -> FloatArray(4) { a.getDouble(it).toFloat() } }
+        val m = meta.getJSONArray("cam_to_scene").let { a -> FloatArray(9) { a.getDouble(it).toFloat() } }
+
+        val times = linkedMapOf<String, MutableList<Double>>()
+        fun timed(label: String, block: () -> Unit) {
+            glFinish()
+            val t0 = System.nanoTime()
+            block()
+            glFinish()
+            times.getOrPut(label) { mutableListOf() } += (System.nanoTime() - t0) / 1e6
+        }
+        val pixels = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+        val fbo = IntArray(1).also { glGenFramebuffers(1, it, 0) }[0]
+
+        repeat(runs) { run ->
+            timed("subida") {
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
+                glBindTexture(GL_TEXTURE_2D, texBayer)
+                bayerBuf.rewind()
+                glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED_INTEGER, GL_UNSIGNED_SHORT, bayerBuf)
+                if (shortBuf != null) {
+                    glBindTexture(GL_TEXTURE_2D, texShort)
+                    shortBuf.rewind()
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RED_INTEGER, GL_UNSIGNED_SHORT, shortBuf)
+                }
+            }
+            timed("demosaic") {
+                glUseProgram(pDemosaic)
+                sampler(pDemosaic, "uBayer", 0, texBayer)
+                sampler(pDemosaic, "uShading", 1, texShading)
+                sampler(pDemosaic, "uShort", 2, texShort)
+                glUniform1f(loc(pDemosaic, "uShortRatio"), if (shortBuf != null) shortRatio else 0f)
+                glUniform4i(loc(pDemosaic, "uCfa"), cfa[0], cfa[1], cfa[2], cfa[3])
+                glUniform4f(loc(pDemosaic, "uBlack"), black[0], black[1], black[2], black[3])
+                glUniform1f(loc(pDemosaic, "uWhite"), meta.getDouble("white").toFloat())
+                glUniformMatrix3fv(loc(pDemosaic, "uCamToScene"), 1, true, m, 0)
+                glUniform1f(loc(pDemosaic, "uGain"), meta.optDouble("gain", 1.0).toFloat())
+                val cw = meta.optJSONArray("clip_white")
+                glUniform3f(loc(pDemosaic, "uClipWhite"),
+                    cw?.getDouble(0)?.toFloat() ?: 1f, cw?.getDouble(1)?.toFloat() ?: 1f, cw?.getDouble(2)?.toFloat() ?: 1f)
+                image(texExp, GL_RGBA16F)
+                dispatch(w, h)
+            }
+            timed("halo (pirámide)") {
+                glUseProgram(pDown)
+                for (i in 0 until levels) {
+                    sampler(pDown, "uSrc", 0, if (i == 0) texExp else pyr[i - 1])
+                    image(pyr[i], GL_RGBA16F)
+                    dispatch(sizes[i].first, sizes[i].second)
+                }
+                glUseProgram(pUp)
+                for (i in levels - 1 downTo 0) {
+                    sampler(pUp, "uLevel", 0, pyr[i])
+                    sampler(pUp, "uCoarse", 1, if (i == levels - 1) pyr[i] else acc[i + 1])
+                    glUniform1f(loc(pUp, "uWeight"), (weights[i] / wSum).toFloat())
+                    glUniform1f(loc(pUp, "uHasCoarse"), if (i == levels - 1) 0f else 1f)
+                    image(acc[i], GL_RGBA16F)
+                    dispatch(sizes[i].first, sizes[i].second)
+                }
+            }
+            timed("grano + curva + copia") {
+                glUseProgram(pFinish)
+                sampler(pFinish, "uExp", 0, texExp)
+                sampler(pFinish, "uHalo", 1, acc[0])
+                sampler(pFinish, "uChroma", 4, pyr[1])
+                fun v3(key: String) = fm.getJSONArray(key).let { a -> FloatArray(3) { a.getDouble(it).toFloat() } }
+                glUniform3fv(loc(pFinish, "uHaloTint"), 1, v3("halo_tint"), 0)
+                glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
+                glUniform1f(loc(pFinish, "uHaloStrength"), halo)
+                glUniform1f(loc(pFinish, "uGrain"), grain)
+                glUniform1f(loc(pFinish, "uGrainSigma"), grainSigma)
+                sampler(pFinish, "uCurves", 2, texCurves)
+                glActiveTexture(GL_TEXTURE3)
+                glBindTexture(GL_TEXTURE_3D, texPrint)
+                glUniform1i(loc(pFinish, "uPrint"), 3)
+                glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
+                glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
+                glUniform3f(loc(pFinish, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
+                glUniform1f(loc(pFinish, "uLutMax"), fm.getDouble("lut_max").toFloat())
+                glUniform3f(loc(pFinish, "uCloudW"), cloudW[0], cloudW[1], cloudW[2])
+                glUniform1ui(loc(pFinish, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
+                image(texOut, GL_RGBA8)
+                dispatch(w, h)
+            }
+            timed("lectura") {
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo)
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texOut, 0)
+                pixels.rewind()
+                glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+                glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            }
+        }
+        val err = glGetError()
+        if (err != GL_NO_ERROR) out.appendLine("GL error: 0x${Integer.toHexString(err)}")
+
+        val t0 = System.nanoTime()
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        pixels.rewind()
+        bmp.copyPixelsFromBuffer(pixels)
+        File(dir, "$name.out.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        val jpegMs = (System.nanoTime() - t0) / 1e6
+
+        // Median of the runs, dropping the first (shader compile + driver warm-up).
+        out.appendLine("ms por pasada (mediana de ${runs - 1}, sin la primera):")
+        var gpuTotal = 0.0
+        for ((label, list) in times) {
+            val med = list.drop(1).sorted().let { if (it.isEmpty()) list[0] else it[it.size / 2] }
+            if (label != "subida" && label != "lectura") gpuTotal += med
+            out.appendLine("  %-24s %8.1f   (primera %.1f)".format(label, med, list[0]))
+        }
+        out.appendLine("  %-24s %8.1f".format("TOTAL GPU", gpuTotal))
+        out.appendLine("  %-24s %8.1f".format("JPEG (CPU)", jpegMs))
+        out.appendLine("salida: ${File(dir, "$name.out.jpg")}")
+        File(dir, "$name.report.txt").writeText(out.toString())
+        return out.toString()
+    }
+
+    private fun initEgl() {
+        val d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        val v = IntArray(2)
+        check(EGL14.eglInitialize(d, v, 0, v, 1)) { "eglInitialize" }
+        val cfg = arrayOfNulls<EGLConfig>(1)
+        val n = IntArray(1)
+        EGL14.eglChooseConfig(
+            d, intArrayOf(EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE), 0,
+            cfg, 0, 1, n, 0,
+        )
+        check(n[0] > 0) { "sin EGLConfig ES3" }
+        val c = EGL14.eglCreateContext(d, cfg[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+        val s = EGL14.eglCreatePbufferSurface(d, cfg[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
+        check(EGL14.eglMakeCurrent(d, s, s, c)) { "eglMakeCurrent" }
+    }
+
+    private fun program(asset: String): Int {
+        val src = HEADER + ctx.assets.open("shaders/$asset").bufferedReader().readText()
+        val sh = glCreateShader(GL_COMPUTE_SHADER)
+        glShaderSource(sh, src)
+        glCompileShader(sh)
+        val ok = IntArray(1)
+        glGetShaderiv(sh, GL_COMPILE_STATUS, ok, 0)
+        check(ok[0] != 0) { "$asset: ${glGetShaderInfoLog(sh)}" }
+        val p = glCreateProgram()
+        glAttachShader(p, sh)
+        glLinkProgram(p)
+        glGetProgramiv(p, GL_LINK_STATUS, ok, 0)
+        check(ok[0] != 0) { "$asset link: ${glGetProgramInfoLog(p)}" }
+        return p
+    }
+
+    private fun tex(w: Int, h: Int, fmt: Int, linear: Boolean): Int {
+        val id = IntArray(1).also { glGenTextures(1, it, 0) }[0]
+        glBindTexture(GL_TEXTURE_2D, id)
+        glTexStorage2D(GL_TEXTURE_2D, 1, fmt, w, h)
+        val f = if (linear) GL_LINEAR else GL_NEAREST
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        return id
+    }
+
+    private fun loc(p: Int, name: String) = glGetUniformLocation(p, name)
+
+    private fun sampler(p: Int, name: String, unit: Int, tex: Int) {
+        glActiveTexture(GL_TEXTURE0 + unit)
+        glBindTexture(GL_TEXTURE_2D, tex)
+        glUniform1i(loc(p, name), unit)
+    }
+
+    private fun image(tex: Int, fmt: Int) = glBindImageTexture(0, tex, 0, false, 0, GL_WRITE_ONLY, fmt)
+
+    private fun dispatch(w: Int, h: Int) {
+        glDispatchCompute((w + 15) / 16, (h + 15) / 16, 1)
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT or GL_SHADER_IMAGE_ACCESS_BARRIER_BIT or GL_FRAMEBUFFER_BARRIER_BIT)
+    }
+
+    companion object {
+        // The PC side prepends "#version 430" instead; shader bodies are shared.
+        const val HEADER = "#version 310 es\nprecision highp float;\nprecision highp int;\n" +
+            "precision highp sampler2D;\nprecision highp sampler3D;\nprecision highp usampler2D;\nprecision highp image2D;\n"
+    }
+}

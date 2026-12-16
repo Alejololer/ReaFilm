@@ -1,0 +1,309 @@
+"""Bake a film + print paper (spektrafilm profiles) into what the phone shader needs:
+
+  layer matrix 3x3   scene-linear sRGB (no white balance) -> exposure of each emulsion layer (spectral, but linear)
+  curves 256x3       log10 exposure -> layer density (the datasheet characteristic curves)
+  print LUT 33^3     negative layer densities -> display sRGB (negative dyes, enlarger light, paper, paper dyes, viewing)
+
+  py tools/bakefilm.py [portra400 ...]   # -> app/src/main/assets/films/<id>.json + .lut (all of CATALOG by default)
+  py tools/bakefilm.py --chart                                           # PNG test chart of every baked film
+
+Profiles: spektrafilm (A. Volpato), CC BY-SA 4.0 — https://github.com/andreavolpato/spektrafilm
+ponytail: CIE 1931 CMFs and illuminants are analytic (Wyman 2013 fit, Planck); swap in the CIE tables if
+colours measure off by more than ~1 ΔE against spektrafilm itself.
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+FILMS = ROOT / "data" / "films"
+OUT = ROOT / "app" / "src" / "main" / "assets" / "films"
+WL = np.arange(380.0, 781.0, 5.0)
+LUT_N = 33
+
+SRGB_TO_XYZ = np.array([[0.4124, 0.3576, 0.1805], [0.2126, 0.7152, 0.0722], [0.0193, 0.1192, 0.9505]])
+XYZ_TO_SRGB = np.linalg.inv(SRGB_TO_XYZ)
+BRADFORD = np.array([[0.8951, 0.2664, -0.1614], [-0.7502, 1.7135, 0.0367], [0.0389, -0.0685, 1.0296]])
+
+
+def _g(x, mu, s1, s2):
+    s = np.where(x < mu, s1, s2)
+    return np.exp(-0.5 * ((x - mu) / s) ** 2)
+
+
+def cmf(wl=WL):
+    """CIE 1931 2° colour matching functions, multi-lobe fit (Wyman, Sloan, Shirley 2013)."""
+    x = 1.056 * _g(wl, 599.8, 37.9, 31.0) + 0.362 * _g(wl, 442.0, 16.0, 26.7) - 0.065 * _g(wl, 501.1, 20.4, 26.2)
+    y = 0.821 * _g(wl, 568.8, 46.9, 40.5) + 0.286 * _g(wl, 530.9, 16.3, 31.1)
+    z = 1.217 * _g(wl, 437.0, 11.8, 36.0) + 0.681 * _g(wl, 459.0, 26.0, 13.8)
+    return np.stack([x, y, z], 1)
+
+
+def planck(t, wl=WL):
+    s = wl ** -5.0 / np.expm1(1.4388e7 / (wl * t))
+    return s / s[np.argmin(abs(wl - 560))]
+
+
+ILLUM = {"D50": 5003, "D55": 5503, "D65": 6504, "T": 3200, "TH-KG3": 3200, "K75P": 7500}
+CMF = cmf()
+
+
+def xyz(spec):
+    return spec @ CMF
+
+
+def smooth_basis(illum):
+    """Three smooth reflectances that sum to 1 and, under `illum`, reproduce the sRGB primaries.
+    Any scene-linear RGB becomes the spectrum illum * (basis @ rgb): white under the illuminant stays its spectrum."""
+    n = len(WL)
+    d2 = np.diff(np.eye(n), 2, axis=0)
+    a = xyz(illum[:, None] * np.eye(n)).T                       # 3 x n: reflectance -> XYZ under illum
+    white = a.sum(1)
+    target = SRGB_TO_XYZ * (white / SRGB_TO_XYZ.sum(1))[:, None]  # crude von Kries to the illuminant's white
+    # unknowns: rho_r, rho_g (rho_b = 1 - rho_r - rho_g); minimise curvature of all three
+    q = d2.T @ d2
+    big = np.zeros((2 * n, 2 * n))
+    big[:n, :n] = 2 * q; big[n:, n:] = 2 * q; big[:n, n:] = q; big[n:, :n] = q
+    lin = np.zeros(2 * n)
+    cons = np.zeros((6, 2 * n)); rhs = np.zeros(6)
+    cons[0:3, :n] = a; rhs[0:3] = target[:, 0]
+    cons[3:6, n:] = a; rhs[3:6] = target[:, 1]
+    kkt = np.block([[big, cons.T], [cons, np.zeros((6, 6))]])
+    sol = np.linalg.solve(kkt, np.concatenate([lin, rhs]))
+    r, g = sol[:n], sol[n:2 * n]
+    return np.stack([r, g, 1 - r - g], 1)                       # n x 3
+
+
+def load(name):
+    d = json.loads((FILMS / f"{name}.json").read_text())
+    D = {k: np.array(v, float) if isinstance(v, list) else v for k, v in d["data"].items()}
+    return d["info"], D
+
+
+def layer_densities(spectral_minus_base, dye):
+    """Least-squares layer amounts that explain a spectral density with the three dyes."""
+    return np.linalg.lstsq(dye, spectral_minus_base, rcond=None)[0]
+
+
+MAX_FIX = 0.4    # largest density correction, about what masking couplers do
+
+
+def neutral_balance(curves, le, grey_log_e, to_linear, iters=12):
+    """Masking couplers and the lab make a grey shot under the film's own light print grey at every exposure.
+    This model has no masking couplers, so it shows a colour crossover (blue shadows, yellow highlights); instead,
+    re-solve the red and blue layer curves so the grey scale prints neutral, keeping the green layer as it is.
+    ponytail: corrects neutrals only; saturated colours keep the unmasked dyes' extra saturation."""
+    shift = grey_log_e - grey_log_e[1]            # layer i sees log E_green + shift_i for a grey
+    dg = curves[:, 1]
+    d = np.stack([np.interp(le + shift[i], le, curves[:, i]) for i in range(3)], 1)   # grey ramp, per green log E
+    d0 = d.copy()
+    def err(dd):
+        rgb = np.maximum(to_linear(dd), 1e-6)
+        return np.stack([np.log(rgb[:, 0] / rgb[:, 1]), np.log(rgb[:, 2] / rgb[:, 1])], 1)
+
+    for _ in range(iters):                          # 2x2 Newton on log(R/G), log(B/G), green density fixed
+        e0 = err(d)
+        jac = np.zeros((len(le), 2, 2))
+        for k, c in enumerate((0, 2)):
+            dd = d.copy(); dd[:, c] += 1e-3
+            jac[:, :, k] = (err(dd) - e0) / 1e-3
+        ok = np.abs(np.linalg.det(jac)) > 0.05       # only where the paper still responds (not toe/shoulder)
+        step = np.zeros_like(e0)
+        step[ok] = np.linalg.solve(jac[ok], -e0[ok][..., None])[..., 0]
+        d[:, 0] = np.maximum(d[:, 0] + np.clip(step[:, 0], -0.1, 0.1), 0)
+        d[:, 2] = np.maximum(d[:, 2] + np.clip(step[:, 1], -0.1, 0.1), 0)
+    # Keep the solved correction only where it converged to neutral with a mask-sized change; past that (paper
+    # toe/shoulder) hold the last good correction constant, like a mask does, instead of chasing the error.
+    corr = d - d0
+    good = (np.abs(err(d)).max(1) < 0.03) & (np.abs(corr).max(1) < MAX_FIX)
+    good &= (le >= np.log10(2.0 ** -6)) & (le <= np.log10(2.0 ** 4))
+    idx = np.flatnonzero(good)
+    for c in (0, 2):
+        d[:, c] = np.maximum(d0[:, c] + np.interp(np.arange(len(le)), idx, corr[idx, c]), 0)  # ends held constant
+    d[:, 1] = dg
+    d = np.maximum.accumulate(d, 0)                 # characteristic curves never go down
+    # back to each layer's own log E axis
+    return np.stack([np.interp(le - shift[i], le, d[:, i]) for i in range(3)], 1)
+
+
+def wratten25(wl=WL):
+    """Red filter: passes above ~590 nm (smooth edge)."""
+    return 1 / (1 + np.exp(-(wl - 595) / 8))
+
+
+def bake(film_name, paper_name, spec=None):
+    spec = spec or {}
+    fi, F = load(film_name)
+    pi, P = load(paper_name)
+    sens = 10 ** F["log_sensitivity"]                           # n x 3, relative spectral sensitivity
+    sens = np.nan_to_num(sens)
+    basis_d65 = smooth_basis(planck(ILLUM["D65"]))
+    scene = planck(ILLUM["D65"])[:, None] * basis_d65           # n x 3: spectrum per unit of scene R, G, B
+    m = sens.T @ scene                                          # 3x3: scene RGB -> layer exposure
+
+    # Exposure: an 18 % grey under the film's own reference light lands at log E = 0 on the green layer.
+    ref = planck(ILLUM[fi["reference_illuminant"]])
+    ref = ref / xyz(ref)[1] * xyz(planck(ILLUM["D65"]))[1]     # same brightness as the D65 white
+    grey_ref = sens.T @ (ref * 0.18)
+    norm = grey_ref[1]
+    m = m / norm
+    grey_ref = grey_ref / grey_ref[1]
+
+    # Catalog variations change only what light reaches each layer; curves, printer lights and the lab's grey
+    # balance stay the base film's own, so the result is the film "shot differently", not a re-tuned film.
+    if spec.get("sens") == "redscale":
+        # loaded backwards: light crosses the orange base first and the yellow filter before the blue layer
+        t = 10 ** -np.nan_to_num(F["base_density"])
+        s2 = sens * t[:, None]
+        s2[:, 2] *= wratten25(WL + 95)                           # yellow filter: cuts below ~500 nm
+        m = (s2.T @ scene) / norm
+        m /= (m @ np.full(3, 0.18)).max()                         # metered for the brightest layer (+stops, as people do)
+    elif spec.get("sens") == "pan_red":
+        # one panchromatic layer behind a red filter; every colour lands on the film's own grey scale
+        pan = (sens / sens.max(0)).sum(1) * wratten25()
+        p = pan @ scene
+        p /= p @ np.full(3, 0.18)                                 # metered through the filter
+        m = np.outer(grey_ref, p)
+    if "mix" in spec:
+        g = m @ np.full(3, 0.18)
+        m = np.array(spec["mix"], float) @ m
+        if spec.get("keep_grey"):                                 # greys expose every layer as before: only colours move
+            m = np.diag(g / (m @ np.full(3, 0.18))) @ m
+
+    le = F["log_exposure"]; curves = np.nan_to_num(F["density_curves"])
+    dmax = curves.max(0)
+
+    def neg_density(log_e):  # per-layer curve lookup
+        return np.array([np.interp(log_e[i], le, curves[:, i]) for i in range(3)])
+
+    # Printer lights: a lab prints the properly exposed grey (under the film's light) to the paper's mid grey.
+    pdye = np.nan_to_num(P["channel_density"]); pbase = np.nan_to_num(P["base_density"])
+    p_mid = layer_densities(np.nan_to_num(P["midscale_neutral_density"]) - pbase, pdye)
+    ple = P["log_exposure"]; pcurves = np.nan_to_num(P["density_curves"])
+    p_target_logh = np.array([np.interp(p_mid[j], pcurves[:, j], ple) for j in range(3)])
+    psens = np.nan_to_num(10 ** P["log_sensitivity"])
+    lamp = planck(ILLUM[pi["reference_illuminant"]])
+    ndye = np.nan_to_num(F["channel_density"]); nbase = np.nan_to_num(F["base_density"])
+
+    def print_logh(dn):  # dn: (..., 3) negative layer densities -> paper layer log exposure
+        spectral = nbase + dn @ ndye.T
+        return np.log10(np.maximum((lamp * 10 ** -spectral) @ psens, 1e-30))
+
+    light = p_target_logh - print_logh(neg_density(np.log10(np.maximum(grey_ref * 0.18 / 0.18, 1e-9))))
+
+    view = planck(ILLUM[pi["viewing_illuminant"]])
+    paper_white = xyz(view * 10 ** -pbase)
+    # adapt the paper white (under its viewing light) to the display's D65 white
+    dst = SRGB_TO_XYZ.sum(1)
+    cat = np.linalg.inv(BRADFORD) @ np.diag((BRADFORD @ dst) / (BRADFORD @ (paper_white / paper_white[1]))) @ BRADFORD
+
+    def to_linear(dn):
+        logh = print_logh(dn) + light
+        dp = np.stack([np.interp(logh[..., j], ple, pcurves[:, j]) for j in range(3)], -1)
+        refl = 10 ** -(pbase + dp @ pdye.T)
+        x = xyz(view * refl) / paper_white[1]
+        return (x @ cat.T) @ XYZ_TO_SRGB.T
+
+    def to_display(dn):
+        rgb = to_linear(dn)
+        if spec.get("mono"):
+            rgb = (rgb @ SRGB_TO_XYZ[1])[..., None].repeat(3, -1)  # black and white: luminance only
+        rgb = np.clip(rgb, 0, 1)
+        return np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
+
+    curves = neutral_balance(curves, le, np.log10(grey_ref), to_linear)
+    dmax = curves.max(0)
+
+    lut_max = float(np.ceil(dmax.max() * 10) / 10)
+    g = np.linspace(0, lut_max, LUT_N)
+    dn = np.stack(np.meshgrid(g, g, g, indexing="ij"), -1)     # [r][g][b] layer densities (cyan, magenta, yellow)
+    lut = to_display(dn)                                        # 33 x 33 x 33 x 3
+    meta = dict(film=fi["name"], paper=pi["name"], layer_matrix=m.flatten().tolist(),
+                log_e_min=float(le[0]), log_e_max=float(le[-1]), curves=curves.round(5).tolist(),
+                d_max=dmax.round(4).tolist(), lut_size=LUT_N, lut_max=lut_max,
+                source="spektrafilm (A. Volpato), CC BY-SA 4.0",
+                nombre=spec.get("nombre", fi["name"]), descripcion=spec.get("descripcion", ""),
+                rms_granularity=spec.get("rms", 10.0), cloud_um=spec.get("cloud_um", 6.0),
+                halo_tint=list(spec.get("halo", AH[fi["antihalation"]])), halo_src=list(spec.get("halo_src", (1, 0, 0))),
+                halo_radius_um=spec.get("halo_radius_um", 400.0))
+    return meta, lut, (m, neg_density, to_display)
+
+
+def write(meta, lut, out_name):
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / f"{out_name}.json").write_text(json.dumps(meta))
+    # 3D texture order: x = red-layer density (fastest), then green, then blue -> transpose [r][g][b] to [b][g][r]
+    rgba = np.concatenate([lut, np.ones(lut.shape[:3] + (1,))], -1).transpose(2, 1, 0, 3)
+    (OUT / f"{out_name}.lut").write_bytes(np.round(rgba * 255).astype(np.uint8).tobytes())
+
+
+def chart(models):
+    """Grey ramp + saturated patches under daylight (D65) and tungsten (3200 K), through each baked film."""
+    from PIL import Image
+    pats = [(.18, .18, .18), (.5, .1, .1), (.1, .4, .1), (.1, .1, .5), (.6, .5, .1), (.4, .25, .2), (.1, .3, .45)]
+    ramp = [(v, v, v) for v in 0.18 * 2.0 ** np.arange(-5, 5.5)]
+    tung = planck(3200) / xyz(planck(3200))[1] * xyz(planck(6504))[1]
+    basis = smooth_basis(planck(6504))
+    # tungsten-lit scene in camera-linear sRGB: the reflectance spectra under 3200 K, seen by the CMFs
+    to_rgb = lambda refl_rgb: (xyz(tung * (basis @ np.array(refl_rgb))) @ XYZ_TO_SRGB.T) / xyz(planck(6504))[1]
+    rows = []
+    for name, (m, neg, disp) in models.items():
+        for light in ("D65", "3200K"):
+            cells = []
+            for c in ramp + pats:
+                rgb = np.array(c) if light == "D65" else to_rgb(c)
+                dn = neg(np.log10(np.maximum(m @ rgb, 1e-9)))
+                cells.append(disp(dn))
+            rows.append((f"{name} {light}", cells))
+    w = 40
+    img = np.ones((len(rows) * w, len(rows[0][1]) * w, 3))
+    for i, (_, cells) in enumerate(rows):
+        for j, c in enumerate(cells):
+            img[i * w:(i + 1) * w, j * w:(j + 1) * w] = c
+    out = ROOT / "samples" / "out" / "chart.png"
+    Image.fromarray((img * 255).astype(np.uint8)).save(out)
+    print("chart:", out, "| filas:", ", ".join(r[0] for r in rows))
+
+
+# Halation: how much of the light bounced back from the base re-exposes each layer (red layer sits nearest the base).
+AH = {"strong": (0.01, 0.001, 0.0),   # Kodak still films: anti-halation backing, almost no halo
+      "weak": (0.04, 0.005, 0.0),
+      "none": (0.25, 0.04, 0.0)}      # rem-jet removed (CineStill) or no backing (Harman Phoenix): red-orange halos
+# Grain: RMS granularity relative to Portra 400 = 10, scaled by Kodak's Print Grain Index (Portra 400 PGI 37,
+# Gold 200 PGI 44, E-4050 / E-7022). Films without published data: estimates from reviews, marked "est.".
+P = "kodak_portra_endura"
+CATALOG = {  # app id: (negative, paper, spec)
+    "portra400": ("kodak_portra_400", P, dict(nombre="Retrato 400", rms=10,
+        descripcion="Natural y suave, piel cálida. Neutra de día; naranja con bombillos.")),
+    "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"],  # pushed: est.
+        descripcion="Hecha para luz de bombillo: de noche neutra con halos rojos; de día azul-turquesa.")),
+    "gold200": ("kodak_gold_200", P, dict(nombre="Oro 200", rms=12,
+        descripcion="Cálida y amarilla, de álbum familiar. Mejor con sol.")),
+    "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(0.2, 0.05, 0.0),  # est.
+        descripcion="Grano grueso y halos rojos alrededor de las luces (sin capa antihalo). Día y noche.")),
+    "purpura": ("kodak_portra_400", P, dict(nombre="Púrpura", rms=14,  # est.
+        keep_grey=True, mix=[[.5, .5, 0], [0, 0, 1], [0, .5, .5]],   # cyan<-red+green, magenta<-blue, yellow<-green+blue
+        descripcion="Los verdes salen morados y los azules verdes. Más visible de día con vegetación.")),
+    "redscale": ("kodak_portra_400", P, dict(nombre="Redscale", rms=13, sens="redscale",  # est.
+        descripcion="Película al revés: todo rojo-naranja-amarillo, el azul desaparece. Mejor con sol.")),
+    "bn_rojo": ("kodak_portra_400", P, dict(nombre="B/N filtro rojo", rms=14, sens="pan_red", mono=True,  # est.
+        descripcion="Blanco y negro con filtro rojo: cielo azul casi negro, nubes y piel claras. Mejor con sol.")),
+    "azul": ("kodak_portra_400", P, dict(nombre="Azul imposible", rms=10, mix=[[1, 0, 0], [0, 1, 0], [0, 0, 2]],
+        halo=(0.0, 0.04, 0.25), halo_src=(0, 0, 1),
+        descripcion="Un paso más de exposición en el azul: de día todo azulado; con bombillos casi normal pero con halos azules.")),
+}
+
+if __name__ == "__main__":
+    models = {}
+    only = [a for a in sys.argv[1:] if not a.startswith("--")]
+    for out_name, (film, paper, spec) in CATALOG.items():
+        if only and out_name not in only:
+            continue
+        meta, lut, model = bake(film, paper, spec)
+        write(meta, lut, out_name)
+        models[out_name] = model
+        print(f"{out_name}: {meta['film']} -> {meta['paper']}, matriz {np.round(model[0], 3).tolist()}")
+    if "--chart" in sys.argv:
+        chart(models)

@@ -1,0 +1,159 @@
+"""DNG -> <name>.u16 (raw Bayer, little-endian) + <name>.json for the phone benchmark.
+
+  py -3.11 tools/dng2bayer.py foto.dng samples/        # real DNG (needs rawpy)
+  py -3.11 tools/dng2bayer.py --synthetic samples/     # night scene with neon points, no DNG needed
+"""
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+
+# XYZ (D65) -> linear sRGB/Rec.709
+XYZ_TO_SRGB = np.array([[3.2406, -1.5372, -0.4986],
+                        [-0.9689, 1.8758, 0.0415],
+                        [0.0557, -0.2040, 1.0570]])
+CH = {"R": 0, "G": 1, "B": 2}
+
+
+def auto_gain(cam_rgb_small, m):
+    """Mid-grey metering on a 2x2-binned preview: geometric mean of luminance -> 0.18."""
+    lum = (cam_rgb_small @ m.T) @ np.array([0.2126, 0.7152, 0.0722])
+    lum = lum[lum > 1e-5]
+    geo = float(np.exp(np.mean(np.log(lum)))) if lum.size else 0.18
+    return float(np.clip(0.18 / geo, 0.25, 64.0))
+
+
+def gain_maps(opcodes):
+    """DNG OpcodeList2 GainMap (id 9): lens shading gains, one map per CFA position (phone RAW_SENSOR is not
+    shading-corrected). Returned for the demosaic shader, which applies them (the app gets the same grid from
+    Camera2 LENS_SHADING_MAP). ponytail: assumes the 4 maps share one grid spanning the frame, as Camera2 writes them."""
+    import struct
+    n, = struct.unpack(">I", opcodes[:4]); off = 4; maps = [None] * 4; grid = None
+    for _ in range(n):
+        oid, _ver, _flags, size = struct.unpack(">IIII", opcodes[off:off + 16]); p = off + 16; off = p + size
+        if oid != 9:
+            continue
+        top, left, _b, _r, _plane, _planes, rp, cp, mv, mh = struct.unpack(">10I", opcodes[p:p + 40])
+        sv, sh, ov, oh = struct.unpack(">4d", opcodes[p + 40:p + 72])
+        assert (rp, cp, ov, oh) == (2, 2, 0, 0) and abs(sv * (mv - 1) - 1) < 1e-6 and abs(sh * (mh - 1) - 1) < 1e-6, \
+            "GainMap grid not in the Camera2 layout"
+        grid = (mh, mv)
+        maps[(left & 1) + 2 * (top & 1)] = np.frombuffer(opcodes[p + 76:p + 76 + 4 * mv * mh], ">f4").astype(float).tolist()
+    if grid is None or None in maps:
+        return None
+    print(f"lens shading: mapa {grid[0]}x{grid[1]}, ganancia max {max(max(m) for m in maps):.2f}")
+    return dict(w=grid[0], h=grid[1], maps=maps)
+
+
+def from_dng(path):
+    import rawpy
+    with rawpy.imread(str(path)) as raw:
+        bayer = raw.raw_image_visible.astype(np.uint16).copy()
+        assert bayer.ndim == 2, "not a Bayer mosaic (already demosaiced?)"
+        desc = raw.color_desc.decode()
+        pat = raw.raw_pattern
+        cfa = [CH[desc[pat[y][x]]] for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)]]
+        black = [float(raw.black_level_per_channel[pat[y][x]]) for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)]]
+        white = float(raw.white_level)
+    # LibRaw leaves rgb_xyz_matrix empty for phone DNGs, so read ColorMatrix straight from the tags.
+    # ponytail: uses the D65 calibration only; interpolate ColorMatrix1/2 by scene CCT if tungsten scenes look off.
+    import tifffile
+    with tifffile.TiffFile(str(path)) as tf:
+        t = {k.code: k.value for k in tf.pages[0].tags.values()}
+    rat = lambda v: np.array(v[0::2], float) / np.array(v[1::2], float)
+    cm = 50721 if t.get(50778) == 21 or 50722 not in t else 50722   # pick the D65 (illuminant 21) matrix
+    cam_from_xyz = rat(t[cm]).reshape(3, 3)
+    shading = gain_maps(bytes(t[51009])) if 51009 in t else None
+    # Camera -> XYZ keeps the scene illuminant (no white balance) -> linear sRGB.
+    m = XYZ_TO_SRGB @ np.linalg.inv(cam_from_xyz)
+    h, w = bayer.shape
+    blk = np.array(black).reshape(2, 2)
+    q = (bayer[: h // 2 * 2, : w // 2 * 2].astype(np.float64)
+         - np.tile(blk, (h // 2, w // 2))) / (white - blk.mean())
+    small = np.zeros((h // 2, w // 2, 3))
+    cnt = np.zeros(3)
+    for i, (x, y) in enumerate([(0, 0), (1, 0), (0, 1), (1, 1)]):
+        small[..., cfa[i]] += q[y::2, x::2]
+        cnt[cfa[i]] += 1
+    small = np.clip(small / cnt, 0, None)[::8, ::8]
+    if shading:  # meter what the shader will see: mean of the 4 gain maps, upsampled bilinearly
+        from PIL import Image
+        g = np.mean(shading["maps"], axis=0).reshape(shading["h"], shading["w"]).astype(np.float32)
+        g = np.asarray(Image.fromarray(g, "F").resize(small.shape[1::-1], Image.BILINEAR))
+        small = np.minimum(small * g[..., None], 1.0)
+    small = small.reshape(-1, 3)
+    clip_white = cam_from_xyz @ np.array([0.9505, 1.0, 1.089])  # camera response to D65 white
+    meta = dict(width=w, height=h, cfa=cfa, black=black, white=white,
+                cam_to_scene=m.flatten().tolist(), gain=auto_gain(small, m), frame_mm=36.0,
+                clip_white=(clip_white / clip_white.max()).tolist(), source=path.name)
+    if shading:
+        meta["shading"] = shading
+    if 50728 in t:  # sanity: the camera's own neutral should land near grey for a daylight scene
+        n = m @ rat(t[50728])
+        print(f"AsShotNeutral -> sRGB lineal {np.round(n / n.max(), 3)} (≈ [1,1,1] con luz de día)")
+    return bayer, meta
+
+
+def synthetic(w=4080, h=3060, seed=1):
+    """Dark street with neon points, GRBG 10-bit like the Z Flip 7 main camera."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    rgb = np.zeros((h, w, 3), np.float32)
+    rgb += (0.004 + 0.01 * (yy / h))[..., None] * np.array([0.6, 0.8, 1.0], np.float32)  # night sky gradient
+    rgb[int(h * 0.7):, :] += np.array([0.02, 0.018, 0.015], np.float32)                 # pavement
+    neon = [(1.0, 0.1, 0.3), (0.1, 0.6, 1.0), (1.0, 0.8, 0.3), (1.0, 1.0, 1.0)]
+    for _ in range(40):
+        cx, cy, r = rng.uniform(0, w), rng.uniform(0, h * 0.75), rng.uniform(4, 30)
+        col = np.array(neon[rng.integers(len(neon))], np.float32)
+        k = 6 * r  # wide enough that even the brightest lights fade to zero (no square edges)
+        x0, x1, y0, y1 = int(max(cx - k, 0)), int(min(cx + k, w)), int(max(cy - k, 0)), int(min(cy + k, h))
+        d2 = (xx[y0:y1, x0:x1] - cx) ** 2 + (yy[y0:y1, x0:x1] - cy) ** 2
+        rgb[y0:y1, x0:x1] += np.exp(-d2 / (2 * r * r))[..., None] * col * rng.uniform(5, 40)
+    cfa = [1, 0, 2, 1]  # GRBG
+    bayer = np.zeros((h, w), np.float32)
+    for i, (x, y) in enumerate([(0, 0), (1, 0), (0, 1), (1, 1)]):
+        bayer[y::2, x::2] = rgb[y::2, x::2, cfa[i]]
+    bayer = np.clip(bayer * 1023 * 0.6 + rng.normal(0, 1.5, bayer.shape), 0, 1023).astype(np.uint16)
+    meta = dict(width=w, height=h, cfa=cfa, black=[0.0] * 4, white=1023.0,
+                cam_to_scene=np.eye(3).flatten().tolist(), gain=8.0, frame_mm=36.0, source="synthetic")
+    return bayer, meta
+
+
+def exposure(path):
+    """Exposure time x ISO from the DNG's EXIF."""
+    import tifffile
+    with tifffile.TiffFile(str(path)) as tf:
+        t = {k.code: k.value for k in tf.pages[0].tags.values()}
+    ex = t.get(34665) or {}  # Camera2's DngCreator puts these in IFD0, other cameras in the EXIF IFD
+    et = t.get(33434) or ex["ExposureTime"]
+    iso = t.get(34855) or ex["ISOSpeedRatings"]
+    iso = iso[0] if isinstance(iso, (tuple, list)) else iso
+    return (et[0] / et[1]) * iso
+
+
+def short_bayer(path):
+    import rawpy
+    with rawpy.imread(str(path)) as raw:
+        return raw.raw_image_visible.astype(np.uint16).copy()
+
+
+def main():
+    args = sys.argv[1:]
+    if args and args[0] == "--synthetic":
+        out = Path(args[1]); name = "synthetic"; bayer, meta = synthetic()
+    else:
+        src, out = Path(args[0]), Path(args[1]); name = src.stem.lower(); bayer, meta = from_dng(src)
+    out.mkdir(parents=True, exist_ok=True)
+    short = src.with_name(src.stem + "_short.dng") if not args[0] == "--synthetic" else None
+    if short and short.exists():  # bracket frame from the app's camera: highlights for the halation
+        meta["short_ratio"] = exposure(src) / exposure(short)
+        short_bayer(short).astype("<u2").tofile(out / f"{name}.short.u16")
+        print(f"bracket: {short.name}, {np.log2(meta['short_ratio']):.1f} EV más corto")
+    bayer.astype("<u2").tofile(out / f"{name}.u16")
+    (out / f"{name}.json").write_text(json.dumps(meta, indent=1))
+    print(f"{name}: {meta['width']}x{meta['height']} cfa={meta['cfa']} white={meta['white']} gain={meta['gain']:.2f}")
+
+
+if __name__ == "__main__":
+    main()

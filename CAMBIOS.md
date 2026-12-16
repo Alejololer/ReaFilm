@@ -1,0 +1,39 @@
+# Registro de ajustes de imagen
+
+Cada atajo, mejora o ajuste que cambia cómo se ven las fotos. Si algo empieza a salir mal, aquí está qué se cambió, por qué y cómo volver.
+
+- **Volver atrás:** `git revert <commit>` deshace un cambio sin tocar los demás. Para ver una foto como era antes: `git checkout <commit>` y luego `.\tools\bench.ps1 -Name <foto> -Film <id>`.
+- **Tipo:** `atajo` = aproxima algo para ir más rápido (el modo Extra Pro lo apaga); `mejora` = corrige un error o acerca a la película real; `ajuste` = un valor elegido a ojo o estimado.
+- **Fotos de prueba** (solo en esta PC, no en el repo): día `foto_20261216_111142`, ventana `111111`, atardecer con farolas `183151`, letrero verde `182306`.
+
+## Antes del registro (16-12-2026, sin commit propio)
+
+Todo esto está en el commit inicial. No hay commits por separado; para revertir uno hay que deshacerlo a mano.
+
+| Tipo | Qué | Por qué / efecto visible | Versión exacta (Extra Pro) |
+|---|---|---|---|
+| atajo | Física espectral horneada en LUT 33³ por película | ΔE2000 medio 0,06–0,17, máximo ≤ 0,83 en las 8 películas | LUT 65³ o cálculo espectral directo |
+| atajo | Grano estadístico (gaussiano por capa) en vez de cristal por cristal | Igual mientras el píxel sea más grande que el cristal | Poisson / modo cristal |
+| atajo | Halo con pirámide Dual-Kawase en vez de kernel exacto | Anillo quizá algo más suave; sin medir contra FFT | Kernel exacto con FFT |
+| atajo | fp16 en la GPU | Bandas mínimas que el grano tapa | fp32 |
+| atajo | Fusión HDR sin alinear los 2 disparos | Bordes dobles si la mano se mueve; no se vio en las pruebas | Alineación |
+| mejora | Demosaic Malvar-He-Cutler (antes bilineal) | Bordes más nítidos, sin franjas. Cerca de lo quemado vuelve a bilineal porque MHC dejaba un borde punteado | — |
+| mejora | Corrección de sombreado del lente (GainMap del DNG) en el shader | Esquinas parejas | — |
+| mejora | Recorte de luces: si un canal satura, los otros se limitan al blanco | El cielo quemado salía rosado, ahora sale blanco | Reconstrucción de luces |
+| mejora | Curvas con balance de gris neutro (`neutral_balance`) | El gris salía azul en sombras y amarillo en luces | — |
+| mejora | Halo solo por exceso sobre lo local, `max(h − e, 0)` | Antes teñía toda la foto (+14 de rojo en la pared con Fénix); ahora la pared cambia ≤ 2 niveles | — |
+| ajuste | Grano por película (RMS): Portra 10, Gold 12 (de PGI); Tungsteno 11, Fénix 16, Púrpura 14, Redscale 13, B/N 14 | Estimados ("est.") salvo Portra y Gold | — |
+| ajuste | Halo por película: antihalo fuerte 0,01 / débil 0,04 / ninguno 0,25 hacia la capa roja; radio 400 µm | Valores físicos aproximados, sin referencia real | — |
+| ajuste | Púrpura, Redscale, B/N rojo y Azul imposible: solo cambia la matriz de capas | Curvas y revelado de la película base, resultado predecible | — |
+
+## Fotos de atardecer (16-12-2026)
+
+| Tipo | Qué | Por qué / efecto visible | Versión exacta (Extra Pro) |
+|---|---|---|---|
+| mejora | Fusión HDR solo de intensidad: el color de la luz quemada sale del disparo normal y el corto solo da cuánto más brilla (suma 3×3) | Quitó un anillo de puntos amarillos y verdes alrededor de las farolas: en el borde de la lámpara el corto tiene ~15–20 DN de ruido ×16, y la farola parpadea a 60 Hz (relación 13 en vez de 16–17). **Costo:** un neón o letrero de color quemado sale blanco | Color del corto donde tiene señal (siguiente commit) |
+| atajo | Color a ¼ de resolución (luminancia del píxel, color del nivel 2 de la pirámide) | Quita el ruido de color del sensor con ISO alto (la película no lo tiene). De día no se ve corrimiento en bordes finos. +5 ms. **No es física**: es un arreglo del sensor, no de la película | Reducción de ruido de color que conserve el borde, o color a resolución completa |
+| ajuste | Halo fuerza 1 (valor por defecto) | Con fondo oscuro da un resplandor naranja-rojo visible; con 2 se ve exagerado. Sin referencia de película real | — |
+
+## Desde el registro
+
+(cada entrada con su commit)
