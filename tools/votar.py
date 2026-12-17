@@ -26,12 +26,13 @@ for p in pairs: p["simLeft"] = random.random() < 0.5
 
 html = """<!doctype html><meta charset=utf-8><title>ReaFilm 2b</title>
 <style>body{background:#111;color:#ddd;font:16px system-ui;margin:0}#imgs{display:flex;gap:6px}
-#imgs img{width:50%;cursor:zoom-in}#imgs.z img{width:auto;max-width:none;height:95vh;cursor:zoom-out}
+#imgs img{width:calc(50% - 3px);cursor:zoom-in}#imgs.z img{width:auto;max-width:none;height:95vh;cursor:zoom-out}
 #q{padding:10px;text-align:center}button{font-size:16px;margin:4px;padding:8px 16px}</style>
 <div id=q></div><div id=imgs></div>
 <script>
 const P=__PAIRS__, KEY='reafilm2b';
-let V=JSON.parse(localStorage.getItem(KEY)||'{}');
+let S;try{S=window.localStorage;S.getItem(KEY)}catch(e){S={getItem:()=>null,setItem(){},removeItem(){}}}  // some viewers block storage
+let V=JSON.parse(S.getItem(KEY)||'{}');
 const qs=[['film','¿Cuál se parece más a una foto de película?'],['like','¿Cuál te gusta más?']];
 function next(){const i=P.findIndex(p=>!V[p.id]||Object.keys(V[p.id]).length<2);return i}
 function show(){const i=next(),q=document.getElementById('q'),im=document.getElementById('imgs');
@@ -40,11 +41,11 @@ function show(){const i=next(),q=document.getElementById('q'),im=document.getEle
  im.innerHTML=`<img src="${p[L]}"><img src="${p[R]}">`;
  im.onclick=()=>im.classList.toggle('z');
  q.innerHTML=`${i+1} / ${P.length} &nbsp; ${k[1]}<br><button onclick="vote('${p.id}','${k[0]}','${L}')">Izquierda</button><button onclick="vote('${p.id}','${k[0]}','${R}')">Derecha</button> <small>(clic en la foto: zoom)</small>`}
-function vote(id,k,w){V[id]=V[id]||{};V[id][k]=w;localStorage.setItem(KEY,JSON.stringify(V));show()}
+function vote(id,k,w){V[id]=V[id]||{};V[id][k]=w;S.setItem(KEY,JSON.stringify(V));show()}
 function done(){const t={};for(const p of P){for(const[k]of qs){const c=t[p.cat+' / '+k]=t[p.cat+' / '+k]||[0,0];c[0]+=V[p.id][k]=='sim';c[1]++}}
  document.getElementById('imgs').innerHTML='';
  document.getElementById('q').innerHTML='<h3>Simulación gana:</h3>'+Object.entries(t).map(([k,[a,n]])=>`${k}: ${a}/${n} (${Math.round(100*a/n)} %)`).join('<br>')+
- '<br><br><button onclick="save()">Guardar votos (JSON)</button> <button onclick="if(confirm(\\'¿Borrar votos?\\')){localStorage.removeItem(KEY);V={};show()}">Empezar de nuevo</button>'}
+ '<br><br><button onclick="save()">Guardar votos (JSON)</button> <button onclick="if(confirm(\\'¿Borrar votos?\\')){S.removeItem(KEY);V={};show()}">Empezar de nuevo</button>'}
 function save(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({pairs:P,votes:V},null,1)]));a.download='votos_2b.json';a.click()}
 show();
 </script>"""

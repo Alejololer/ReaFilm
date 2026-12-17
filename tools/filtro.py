@@ -7,6 +7,8 @@ overlay with the simulation's average strength, and the usual threshold bloom wi
 JPEG to the simulation without halo or grain (h0g0) in the mid-tones: the phone's auto white balance and exposure are
 undone, so the vote compares the physics (halo, grain, highlights), not colour. --nulo: no bloom, no grain, prints the
 mid-tone colour difference left against h0g0 (should be ~0: then colour alone can't tell them apart).
+--otra: the JPEG comes from another shot (the stock camera's Night mode), not pixel-aligned: each image picks its own
+mid-tones for the colour match.
 """
 import argparse, json
 from pathlib import Path
@@ -66,7 +68,7 @@ def luma(x):
 def main():
     a = argparse.ArgumentParser()
     a.add_argument("jpg"); a.add_argument("film"); a.add_argument("sim"); a.add_argument("sim_nograin"); a.add_argument("sim_plain")
-    a.add_argument("out"); a.add_argument("--nulo", action="store_true")
+    a.add_argument("out"); a.add_argument("--nulo", action="store_true"); a.add_argument("--otra", action="store_true")
     a.add_argument("--bloom", type=float, default=0.6, help="bloom strength (0 off)")
     a.add_argument("--umbral", type=float, default=0.85, help="display brightness where the bloom starts")
     args = a.parse_args()
@@ -81,15 +83,18 @@ def main():
     meta, lut = load_film(args.film)
 
     # Per-channel gains (exposure + white balance) so the mid-tones match h0g0. Fixed point: the LUT mixes channels.
-    small = lin[::8, ::8]; ref = srgb_to_lin(plain[::8, ::8])
+    small = lin[::8, ::8]
     mask = (luma(plain[::8, ::8]) > 0.15) & (luma(plain[::8, ::8]) < 0.85)
     g = np.ones(3, np.float32)
-    for _ in range(12):
-        o = srgb_to_lin(film_colour(small * g, meta, lut))
-        g *= (ref[mask].mean(0) / np.maximum(o[mask].mean(0), 1e-6)) ** 1.2
+    for _ in range(20):
+        od = film_colour(small * g, meta, lut)
+        mo = ((luma(od) > 0.15) & (luma(od) < 0.85)) if args.otra else mask
+        # compare on screen (display values), where a brightness difference shows; ^1.6: under the ~2.4 display gamma, damped so it converges
+        g *= (plain[::8, ::8][mask].mean(0) / np.maximum(od[mo].mean(0), 1e-6)) ** 1.6
     out = film_colour(lin * g, meta, lut)
     o = film_colour(small * g, meta, lut)
-    diff = (o[mask] - plain[::8, ::8][mask]).mean(0) * 255
+    mo = ((luma(o) > 0.15) & (luma(o) < 0.85)) if args.otra else mask
+    diff = (o[mo].mean(0) - plain[::8, ::8][mask].mean(0)) * 255
     print(f"ganancias {np.round(g, 3)}  diferencia media en medios tonos vs h0g0 (niveles 0-255): {diff.round(1)}")
     if args.nulo:
         Image.fromarray((np.clip(out, 0, 1) * 255 + 0.5).astype(np.uint8)).save(args.out, quality=92); return
