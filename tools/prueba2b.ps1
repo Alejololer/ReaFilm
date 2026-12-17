@@ -1,4 +1,4 @@
-# Phase 2b, one scene: pulls <Name>.dng/.jpg/_short.dng from the phone, renders the simulation (3 variants) and the
+﻿# Phase 2b, one scene: pulls <Name>.dng/.jpg/_short.dng from the phone, renders the simulation (3 variants) and the
 # reference filter for each film into samples\prueba2b\. Then: python tools\votar.py samples\prueba2b
 #   .\tools\prueba2b.ps1 -Name foto_20261216_191500 -Escena farolas -Cat noche
 param([Parameter(Mandatory)][string]$Name, [Parameter(Mandatory)][string]$Escena, [ValidateSet("dia", "noche")][string]$Cat,
@@ -27,7 +27,7 @@ foreach ($film in $Films) {
         & "$PSScriptRoot\bench.ps1" @a | Out-Null; $build = $false
     }
     $s = "$root\samples\out\2b_${Name}_${film}"
-    $extra = if ($Nulo) { @("--nulo") } else { @() }
+    $extra = @(); if ($Nulo) { $extra += "--nulo" }
     & $py "$root\tools\filtro.py" "$root\samples\raw\$Name.jpg" $film "${s}_h1g1.jpg" "${s}_h1g0.jpg" "${s}_h0g0.jpg" "$out\${Escena}__${film}__filtro.jpg" @extra
     Copy-Item "${s}_h1g1.jpg" "$out\${Escena}__${film}__sim.jpg"
 }
