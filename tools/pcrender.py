@@ -1,0 +1,156 @@
+"""Same film engine as the phone, on the PC GPU (desktop OpenGL 4.3 via moderngl): same shaders, same passes.
+
+  py tools/pcrender.py <foto> <film> out.jpg [--halo 1] [--grain 1] [--runs 3]
+  <foto> = samples/<foto>.u16 + .json (+ .short.u16), from tools/dng2bayer.py
+
+Host side mirrors app/src/main/kotlin/dev/reafilm/Bench.kt line for line; keep them in step."""
+import argparse, json, math, time
+from pathlib import Path
+import numpy as np
+import moderngl
+from PIL import Image
+
+ROOT = Path(__file__).resolve().parent.parent
+ASSETS = ROOT / "app/src/main/assets"
+HEADER = "#version 430\n"   # the phone prepends "#version 310 es" + precisions; bodies are shared
+LEVELS = 7
+
+
+def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
+    ctx = moderngl.create_standalone_context(require=430)
+    meta = json.loads((ROOT / "samples" / f"{name}.json").read_text())
+    w, h = meta["width"], meta["height"]
+    raw = (ROOT / "samples" / f"{name}.u16").read_bytes()
+    short_ratio = meta.get("short_ratio", 0.0)
+    short_path = ROOT / "samples" / f"{name}.short.u16"
+    short = short_path.read_bytes() if short_ratio > 0 and short_path.exists() else None
+
+    um_per_px = meta.get("frame_mm", 36.0) * 1000.0 / w
+    fm = json.loads((ASSETS / "films" / f"{film}.json").read_text())
+    cloud_um = fm["cloud_um"]
+    cloud_area = max(um_per_px ** 2, 4 * math.pi * cloud_um ** 2)
+    grain_sigma = fm["rms_granularity"] / 1000 * math.sqrt(1810.0 / cloud_area)
+    cloud_px = cloud_um / um_per_px
+    cw = [1.0, math.exp(-0.5 / cloud_px ** 2), math.exp(-1.0 / cloud_px ** 2)]
+    cnorm = 1 / math.sqrt((cw[0] ** 2 + 4 * cw[1] ** 2 + 4 * cw[2] ** 2) / 12)
+    cloud_w = [c * cnorm for c in cw]
+
+    prog = {k: ctx.compute_shader(HEADER + (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8"))
+            for k in ("demosaic", "down", "up", "finish")}
+
+    def tex(size, comps, dtype, data=None, linear=True):
+        t = ctx.texture(size, comps, data, dtype=dtype)
+        t.filter = (moderngl.LINEAR, moderngl.LINEAR) if linear else (moderngl.NEAREST, moderngl.NEAREST)
+        t.repeat_x = t.repeat_y = False
+        return t
+
+    curves = np.array(fm["curves"], np.float32)
+    curves4 = np.concatenate([curves, np.ones((len(curves), 1), np.float32)], 1)
+    tex_curves = tex((len(curves), 1), 4, "f2", curves4.astype(np.float16).tobytes())
+    n = fm["lut_size"]
+    tex_print = ctx.texture3d((n, n, n), 4, (ASSETS / "films" / f"{film}.lut").read_bytes())
+    tex_print.filter = (moderngl.LINEAR, moderngl.LINEAR)
+    tex_print.repeat_x = tex_print.repeat_y = tex_print.repeat_z = False
+
+    tex_bayer = tex((w, h), 1, "u2", raw, linear=False)
+    tex_short = tex((w, h), 1, "u2", short, linear=False) if short else tex((1, 1), 1, "u2", None, linear=False)
+    tex_exp = tex((w, h), 4, "f2")
+    sizes, lw, lh = [], w, h
+    for _ in range(LEVELS):
+        lw, lh = max(1, (lw + 1) // 2), max(1, (lh + 1) // 2)
+        sizes.append((lw, lh))
+    pyr = [tex(s, 4, "f2") for s in sizes]
+    acc = [tex(s, 4, "f2") for s in sizes]
+    tex_out = tex((w, h), 4, "f1", linear=False)
+    sh = meta.get("shading")
+    if sh:
+        shm = np.array(sh["maps"], np.float32).T.reshape(sh["h"], sh["w"], 4)
+        tex_shading = tex((sh["w"], sh["h"]), 4, "f2", shm.astype(np.float16).tobytes())
+    else:
+        tex_shading = tex((1, 1), 4, "f2", np.ones(4, np.float16).tobytes())
+
+    center = math.log(fm["halo_radius_um"] / um_per_px) / math.log(2.0)
+    weights = [math.exp(-0.5 * ((i - center) / 0.8) ** 2) for i in range(1, LEVELS + 1)]
+    wsum = sum(weights)
+
+    def mat3(rowmajor):   # GLSL wants column-major; Bench.kt passes row-major with transpose=true
+        m = np.array(rowmajor, np.float32).reshape(3, 3)
+        return tuple(m.T.ravel())
+
+    def setu(p, name, value):
+        if name in p:
+            p[name].value = value
+
+    def sampler(p, name, unit, t):
+        t.use(location=unit)
+        setu(p, name, unit)
+
+    def dispatch(p, size):
+        p.run((size[0] + 15) // 16, (size[1] + 15) // 16, 1)
+        ctx.memory_barrier()
+
+    times = {}
+
+    def timed(label, fn):
+        ctx.finish(); t0 = time.perf_counter(); fn(); ctx.finish()
+        times.setdefault(label, []).append((time.perf_counter() - t0) * 1000)
+
+    for run in range(runs):
+        def demosaic():
+            p = prog["demosaic"]
+            sampler(p, "uBayer", 0, tex_bayer); sampler(p, "uShading", 1, tex_shading); sampler(p, "uShort", 2, tex_short)
+            setu(p, "uShortRatio", short_ratio if short else 0.0)
+            setu(p, "uCfa", tuple(meta["cfa"])); setu(p, "uBlack", tuple(meta["black"])); setu(p, "uWhite", float(meta["white"]))
+            setu(p, "uCamToScene", mat3(meta["cam_to_scene"])); setu(p, "uGain", float(meta.get("gain", 1.0)))
+            setu(p, "uClipWhite", tuple(meta.get("clip_white", (1, 1, 1))))
+            tex_exp.bind_to_image(0, read=False, write=True)
+            dispatch(p, (w, h))
+
+        def halo_pass():
+            p = prog["down"]
+            for i in range(LEVELS):
+                sampler(p, "uSrc", 0, tex_exp if i == 0 else pyr[i - 1])
+                pyr[i].bind_to_image(0, read=False, write=True)
+                dispatch(p, sizes[i])
+            p = prog["up"]
+            for i in range(LEVELS - 1, -1, -1):
+                sampler(p, "uLevel", 0, pyr[i])
+                sampler(p, "uCoarse", 1, pyr[i] if i == LEVELS - 1 else acc[i + 1])
+                setu(p, "uWeight", weights[i] / wsum)
+                setu(p, "uHasCoarse", 0.0 if i == LEVELS - 1 else 1.0)
+                acc[i].bind_to_image(0, read=False, write=True)
+                dispatch(p, sizes[i])
+
+        def finish():
+            p = prog["finish"]
+            sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, acc[0])
+            sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
+            setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
+            setu(p, "uHaloStrength", float(halo)); setu(p, "uGrain", float(grain)); setu(p, "uGrainSigma", grain_sigma)
+            sampler(p, "uCurves", 2, tex_curves)
+            tex_print.use(location=3); setu(p, "uPrint", 3)
+            setu(p, "uLayerM", mat3(fm["layer_matrix"]))
+            setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
+            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uCloudW", tuple(cloud_w))
+            setu(p, "uSeed", ((seed_run + run + 1) * -1640531535) & 0xFFFFFFFF)   # same seeds as Bench.kt
+            tex_out.bind_to_image(0, read=False, write=True)
+            dispatch(p, (w, h))
+
+        timed("demosaic", demosaic); timed("halo (pirámide)", halo_pass); timed("grano + curva + copia", finish)
+    img = np.frombuffer(tex_out.read(), np.uint8).reshape(h, w, 4)[..., :3]
+    med = {k: sorted(v[1:] or v)[len(v[1:] or v) // 2] for k, v in times.items()}
+    ctx.release()
+    return img, med
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("foto"); ap.add_argument("film"); ap.add_argument("out")
+    ap.add_argument("--halo", type=float, default=1.0); ap.add_argument("--grain", type=float, default=1.0)
+    ap.add_argument("--runs", type=int, default=3)
+    a = ap.parse_args()
+    img, med = render(a.foto, a.film, a.halo, a.grain, a.runs)
+    Image.fromarray(img).save(a.out, quality=92)
+    for k, v in med.items():
+        print(f"  {k:24s} {v:7.1f} ms")
+    print(f"  {'TOTAL GPU':24s} {sum(med.values()):7.1f} ms")
