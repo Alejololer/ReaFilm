@@ -83,9 +83,10 @@ void main() {
     vec3 d = vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
                   textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
                   textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
-    // Binomial: σ ∝ sqrt(f(1-f)) in the developed fraction f, largest mid-curve, calibrated there to the datasheet.
+    // Poisson crystals developed with probability f (the crystal-by-crystal model, crystal.comp): var ∝ f, so grain
+    // keeps growing with density instead of fading in the highlights. Equal to the datasheet calibration at f = 1/2.
     vec3 f = clamp(d / uDMax, 0.0, 1.0);
-    d = max(d + uGrain * uGrainSigma * 2.0 * sqrt(f * (1.0 - f)) * n, 0.0);
+    d = max(d + uGrain * uGrainSigma * sqrt(2.0 * f) * n, 0.0);
 
     float lutN = float(textureSize(uPrint, 0).x);
     vec3 w = (clamp(d / uLutMax, 0.0, 1.0) * (lutN - 1.0) + 0.5) / lutN;
