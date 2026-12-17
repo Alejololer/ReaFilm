@@ -1,6 +1,6 @@
 """Same film engine as the phone, on the PC GPU (desktop OpenGL 4.3 via moderngl): same shaders, same passes.
 
-  py tools/pcrender.py <foto> <film> out.jpg [--halo 1] [--grain 1] [--runs 3]
+  py tools/pcrender.py <foto> <film> out.jpg [--halo 1] [--grain 1] [--runs 3] [--exacto fp32,halo]
   <foto> = samples/<foto>.u16 + .json (+ .short.u16), from tools/dng2bayer.py
 
 Host side mirrors app/src/main/kotlin/dev/reafilm/Bench.kt line for line; keep them in step."""
@@ -14,10 +14,36 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "app/src/main/assets"
 HEADER = "#version 430\n"   # the phone prepends "#version 310 es" + precisions; bodies are shared
 LEVELS = 7
+PAD = 768   # exact halo: kernel support (level 7 = 128 px, weight ~2 %), well inside
 
 
-def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
+# Exact versions of the numerical shortcuts in CAMBIOS.md (Extra Pro). Look choices (knee, chroma, layer matrix,
+# exposure) are not here: their "exact" version is a different look, not a more precise one.
+#   fp32  half floats (textures and images) -> 32-bit floats
+#   halo  Dual-Kawase pyramid -> the kernel the pyramid stands for (its impulse response averaged over positions,
+#         so the same kernel without the aliasing), convolved at full resolution with an FFT
+EXACT = ("fp32", "halo")
+
+
+def pyramid_kernel(run_pyramid, size, tex_in, upload):
+    """Impulse response of the pyramid, averaged over 16 sub-cell positions, at full resolution."""
+    w, h = size
+    acc = np.zeros((h, w))
+    for dy in range(4):
+        for dx in range(4):
+            img = np.zeros((h, w, 4), np.float32)
+            img[h // 2 + dy, w // 2 + dx] = 1.0
+            upload(tex_in, img)
+            r = run_pyramid()                          # half res
+            r = np.asarray(Image.fromarray(r[..., 1]).resize((w, h), Image.BILINEAR))   # as finish samples it
+            acc += np.roll(r, (-dy, -dx), (0, 1))
+    k = acc / acc.sum()
+    return np.fft.ifftshift(k)                         # centre at (0, 0) for the FFT
+
+
+def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=()):
     ctx = moderngl.create_standalone_context(require=430)
+    fdt = "f4" if "fp32" in exact else "f2"
     meta = json.loads((ROOT / "samples" / f"{name}.json").read_text())
     w, h = meta["width"], meta["height"]
     raw = (ROOT / "samples" / f"{name}.u16").read_bytes()
@@ -35,8 +61,10 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
     cnorm = 1 / math.sqrt((cw[0] ** 2 + 4 * cw[1] ** 2 + 4 * cw[2] ** 2) / 12)
     cloud_w = [c * cnorm for c in cw]
 
-    prog = {k: ctx.compute_shader(HEADER + (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8"))
-            for k in ("demosaic", "down", "up", "finish")}
+    def src(k):
+        s = (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
+        return HEADER + (s.replace("rgba16f", "rgba32f") if "fp32" in exact else s)
+    prog = {k: ctx.compute_shader(src(k)) for k in ("demosaic", "down", "up", "finish")}
 
     def tex(size, comps, dtype, data=None, linear=True):
         t = ctx.texture(size, comps, data, dtype=dtype)
@@ -54,13 +82,14 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
 
     tex_bayer = tex((w, h), 1, "u2", raw, linear=False)
     tex_short = tex((w, h), 1, "u2", short, linear=False) if short else tex((1, 1), 1, "u2", None, linear=False)
-    tex_exp = tex((w, h), 4, "f2")
+    tex_exp = tex((w, h), 4, fdt)
     sizes, lw, lh = [], w, h
     for _ in range(LEVELS):
         lw, lh = max(1, (lw + 1) // 2), max(1, (lh + 1) // 2)
         sizes.append((lw, lh))
-    pyr = [tex(s, 4, "f2") for s in sizes]
-    acc = [tex(s, 4, "f2") for s in sizes]
+    pyr = [tex(s, 4, fdt) for s in sizes]
+    acc = [tex(s, 4, fdt) for s in sizes]
+    tex_halo = acc[0]
     tex_out = tex((w, h), 4, "f1", linear=False)
     sh = meta.get("shading")
     if sh:
@@ -89,7 +118,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
         p.run((size[0] + 15) // 16, (size[1] + 15) // 16, 1)
         ctx.memory_barrier()
 
-    times = {}
+    times, cache = {}, {}
 
     def timed(label, fn):
         ctx.finish(); t0 = time.perf_counter(); fn(); ctx.finish()
@@ -106,10 +135,10 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
             tex_exp.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
 
-        def halo_pass():
+        def halo_pass(source=None):
             p = prog["down"]
             for i in range(LEVELS):
-                sampler(p, "uSrc", 0, tex_exp if i == 0 else pyr[i - 1])
+                sampler(p, "uSrc", 0, (source or tex_exp) if i == 0 else pyr[i - 1])
                 pyr[i].bind_to_image(0, read=False, write=True)
                 dispatch(p, sizes[i])
             p = prog["up"]
@@ -123,7 +152,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
 
         def finish():
             p = prog["finish"]
-            sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, acc[0])
+            sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, tex_halo)
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
             setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
             setu(p, "uHaloStrength", float(halo)); setu(p, "uGrain", float(grain)); setu(p, "uGrainSigma", grain_sigma)
@@ -136,7 +165,29 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0):
             tex_out.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
 
-        timed("demosaic", demosaic); timed("halo (pirámide)", halo_pass); timed("grano + curva + copia", finish)
+        timed("demosaic", demosaic); timed("halo (pirámide)", halo_pass)
+        if "halo" in exact:
+            def exact_halo():
+                nonlocal tex_halo
+                fl = np.float16 if fdt == "f2" else np.float32
+                if "kf" not in cache:   # the pyramid's own kernel, measured once
+                    probe = tex((w, h), 4, "f4")
+                    def run_pyr():
+                        halo_pass(probe)
+                        return np.frombuffer(acc[0].read(), fl).reshape(sizes[0][1], sizes[0][0], 4).astype(np.float32)
+                    k = np.fft.fftshift(pyramid_kernel(run_pyr, (w, h), probe, lambda t, a: t.write(a.tobytes())))
+                    probe.release()
+                    cy, cx = h // 2, w // 2
+                    k = k[cy - PAD:cy + PAD + 1, cx - PAD:cx + PAD + 1]
+                    kp = np.zeros((h + 2 * PAD, w + 2 * PAD)); kp[:k.shape[0], :k.shape[1]] = k
+                    cache["kf"] = np.fft.rfft2(np.roll(kp, (-PAD, -PAD), (0, 1)))
+                scene = np.frombuffer(tex_exp.read(), fl).reshape(h, w, 4).astype(np.float32)
+                # edge padding = the clamp-to-edge sampling of the pyramid; no wrap-around
+                out = [np.fft.irfft2(np.fft.rfft2(np.pad(scene[..., c], PAD, mode="edge")) * cache["kf"],
+                                     s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(3)]
+                tex_halo = tex((w, h), 4, "f4", np.stack(out + [np.ones((h, w))], -1).astype(np.float32).tobytes())
+            timed("halo exacto (FFT, CPU)", exact_halo)
+        timed("grano + curva + copia", finish)
     img = np.frombuffer(tex_out.read(), np.uint8).reshape(h, w, 4)[..., :3]
     med = {k: sorted(v[1:] or v)[len(v[1:] or v) // 2] for k, v in times.items()}
     ctx.release()
@@ -148,8 +199,11 @@ if __name__ == "__main__":
     ap.add_argument("foto"); ap.add_argument("film"); ap.add_argument("out")
     ap.add_argument("--halo", type=float, default=1.0); ap.add_argument("--grain", type=float, default=1.0)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--exacto", default="", help="coma: " + ",".join(EXACT))
     a = ap.parse_args()
-    img, med = render(a.foto, a.film, a.halo, a.grain, a.runs)
+    ex = tuple(x for x in a.exacto.split(",") if x)
+    assert all(x in EXACT for x in ex), ex
+    img, med = render(a.foto, a.film, a.halo, a.grain, a.runs, exact=ex)
     Image.fromarray(img).save(a.out, quality=92)
     for k, v in med.items():
         print(f"  {k:24s} {v:7.1f} ms")
