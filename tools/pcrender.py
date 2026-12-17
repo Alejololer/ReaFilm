@@ -235,6 +235,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             def crystal():
                 p = prog["layers"]   # same uniforms as finish
                 finish_uniforms(p)
+                setu(p, "uCloudW", (1.0, 0.0, 0.0))   # no dye-cloud blur here: the crystals' own clouds do it
                 tex_layers.bind_to_image(0, read=False, write=True)
                 dispatch(p, (w, h))
                 p = prog["crystal"]

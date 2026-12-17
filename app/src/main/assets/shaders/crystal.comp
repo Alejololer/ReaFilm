@@ -1,8 +1,9 @@
 // Extra Pro, "cristal por cristal": grain from individual crystals instead of per-pixel statistics.
 // Input: the exposure of each layer per pixel (finish.comp up to the halo, written before the grain), full res.
 // Each pixel is a cell holding Poisson(λ) crystals per layer at random positions. A crystal develops when its own
-// threshold (uniform, hashed) is below f = curve(exposure at the crystal's position) / d_max, so the mean density is
-// exactly the datasheet curve; what changes is only the grain, which now comes from counting crystals. A developed
+// threshold (uniform, hashed) is below f = curve(exposure) / d_max, so the mean density is exactly the datasheet
+// curve; what changes is only the grain, which now comes from counting crystals. The exposure is constant over each
+// pixel, as the sensor measured it (its light integrated over the pixel area), not interpolated. A developed
 // crystal leaves a Gaussian dye cloud (σ = cloud_um) holding d_max/λ of density·area, integrated over each pixel.
 // Dispatched in tiles (uOffset): ~10^12 crystal visits per 12 MP frame would trip the GPU watchdog in one go.
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -50,6 +51,10 @@ void main() {
         float lam = uLambda[c];
         for (int cy = -R; cy <= R; cy++) for (int cx = -R; cx <= R; cx++) {
             ivec2 q = p + ivec2(cx, cy);
+            float ev = texelFetch(uE, clamp(q, ivec2(0), sz - 1), 0)[c];
+            float logE = log(max(ev, 1e-9)) / 2.302585;
+            float t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+            float f = textureLod(uCurves, vec2(t, 0.5), 0.0)[c] / uDMax[c];
             uint h0 = pcg((uint(q.y) * 65537u + uint(q.x)) * 3u + uint(c) ^ uSeed);
             // crystal count: Poisson(λ), normal approximation (λ is in the hundreds)
             float z = sqrt(-2.0 * log(u01(h0))) * cos(6.2831853 * u01(pcg(h0)));
@@ -60,11 +65,6 @@ void main() {
                 uint h2 = pcg(h);
                 vec2 pos = vec2(q) + vec2(u01(h), u01(h2));
                 float wgt = box(pos.x - centre.x) * box(pos.y - centre.y);
-                if (wgt < 1e-6) continue;   // too far to matter: skip the texture fetch
-                float ev = texture(uE, pos / vec2(sz))[c];
-                float logE = log(max(ev, 1e-9)) / 2.302585;
-                float t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-                float f = textureLod(uCurves, vec2(t, 0.5), 0.0)[c] / uDMax[c];
                 if (u01(pcg(h2)) < f) sum += wgt;
             }
             d[c] += sum;
