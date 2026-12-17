@@ -10,3 +10,4 @@ samples/
 *.jks
 *.keystore
 keystore.properties
+.serena/

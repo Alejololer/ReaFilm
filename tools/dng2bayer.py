@@ -46,6 +46,31 @@ def gain_maps(opcodes):
     return dict(w=grid[0], h=grid[1], maps=maps)
 
 
+CCT = {17: 2856.0, 21: 6504.0, 20: 5503.0, 23: 5003.0, 2: 3200.0, 3: 2856.0, 1: 5500.0, 22: 7504.0}   # DNG LightSource
+
+
+def color_matrix(t, rat):
+    """XYZ -> camera for the scene light, interpolated between ColorMatrix1/2 in 1/CCT as the DNG spec says, with the
+    CCT found from AsShotNeutral. The D65 matrix alone turned an orange floor under bulbs pink and greens under warm
+    street lights yellow-gold (saturated colours are where the two calibrations differ most)."""
+    m1 = rat(t[50721]).reshape(3, 3)
+    if 50722 not in t or 50728 not in t:
+        return m1
+    m2 = rat(t[50722]).reshape(3, 3)
+    c1, c2 = CCT.get(t.get(50778), 6504.0), CCT.get(t.get(50779), 2856.0)
+    neutral = rat(t[50728])
+    cct = 5000.0
+    for _ in range(20):
+        w = np.clip((1 / cct - 1 / c2) / (1 / c1 - 1 / c2), 0, 1)   # weight of matrix 1
+        m = w * m1 + (1 - w) * m2
+        X, Y, Z = np.linalg.solve(m, neutral)
+        x, y = X / (X + Y + Z), Y / (X + Y + Z)
+        n = (x - 0.3320) / (0.1858 - y)                              # McCamy
+        cct = float(np.clip(449 * n ** 3 + 3525 * n ** 2 + 6823.3 * n + 5520.33, 1500, 15000))
+    print(f"luz de la escena ~{cct:.0f} K (peso de la matriz {c1:.0f} K: {w:.2f})")
+    return m
+
+
 def from_dng(path):
     import rawpy
     with rawpy.imread(str(path)) as raw:
@@ -57,13 +82,11 @@ def from_dng(path):
         black = [float(raw.black_level_per_channel[pat[y][x]]) for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)]]
         white = float(raw.white_level)
     # LibRaw leaves rgb_xyz_matrix empty for phone DNGs, so read ColorMatrix straight from the tags.
-    # ponytail: uses the D65 calibration only; interpolate ColorMatrix1/2 by scene CCT if tungsten scenes look off.
     import tifffile
     with tifffile.TiffFile(str(path)) as tf:
         t = {k.code: k.value for k in tf.pages[0].tags.values()}
     rat = lambda v: np.array(v[0::2], float) / np.array(v[1::2], float)
-    cm = 50721 if t.get(50778) == 21 or 50722 not in t else 50722   # pick the D65 (illuminant 21) matrix
-    cam_from_xyz = rat(t[cm]).reshape(3, 3)
+    cam_from_xyz = color_matrix(t, rat)
     shading = gain_maps(bytes(t[51009])) if 51009 in t else None
     # Camera -> XYZ keeps the scene illuminant (no white balance) -> linear sRGB.
     m = XYZ_TO_SRGB @ np.linalg.inv(cam_from_xyz)
