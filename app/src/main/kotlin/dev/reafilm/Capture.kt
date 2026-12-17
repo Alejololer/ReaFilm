@@ -27,7 +27,8 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit.SECONDS
 
 /** Main back camera with RAW. Each shot is a 2-frame RAW burst: the auto-exposed frame plus a frame 4 EV shorter
- *  (`<name>_short.dng`) that keeps lamps and sky unclipped, for the halation. Blocking calls: use a worker thread.
+ *  (`<name>_short.dng`) that keeps lamps and sky unclipped, for the halation. The auto-exposed frame also yields the
+ *  phone's own processed JPEG (`<name>.jpg`), the input a filter app would get: Phase 2b compares against it. Blocking calls: use a worker thread.
  *  adb (no UI): adb shell am start -n dev.reafilm/.MainActivity --es mode capture */
 class Capture(private val ctx: Context) {
     private val dir = ctx.getExternalFilesDir(null)!!
@@ -51,12 +52,18 @@ class Capture(private val ctx: Context) {
     private val exec = Executor { h.post(it) }
     private val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 3)
     private val images = ArrayBlockingQueue<Image>(3)
+    private val jpegSize = map.getOutputSizes(ImageFormat.JPEG).maxBy { it.width * it.height }
+    private val jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
+    private val jpegs = ArrayBlockingQueue<Image>(2)
     private var yuv: ImageReader? = null
     private var cam: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     @Volatile private var last: TotalCaptureResult? = null   // latest preview result: the auto-exposure values
 
-    init { raw.setOnImageAvailableListener({ it.acquireNextImage()?.let(images::offer) }, h) }
+    init {
+        raw.setOnImageAvailableListener({ it.acquireNextImage()?.let(images::offer) }, h)
+        jpeg.setOnImageAvailableListener({ it.acquireNextImage()?.let(jpegs::offer) }, h)
+    }
 
     /** Opens the camera and starts the preview on [preview] (or on a dummy reader when driven by adb). */
     fun open(preview: Surface?) {
@@ -74,10 +81,10 @@ class Capture(private val ctx: Context) {
         val sessQ = ArrayBlockingQueue<Any>(1)
         c.createCaptureSession(SessionConfiguration(
             SessionConfiguration.SESSION_REGULAR,
-            listOf(OutputConfiguration(raw.surface), OutputConfiguration(target)), exec,
+            listOf(OutputConfiguration(raw.surface), OutputConfiguration(jpeg.surface), OutputConfiguration(target)), exec,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) { sessQ.offer(s) }
-                override fun onConfigureFailed(s: CameraCaptureSession) { sessQ.offer("sesión RAW+preview no soportada") }
+                override fun onConfigureFailed(s: CameraCaptureSession) { sessQ.offer("sesión RAW+JPEG+preview no soportada") }
             }))
         val s = sessQ.poll(5, SECONDS) as? CameraCaptureSession ?: error("sin sesión")
         session = s
@@ -99,7 +106,10 @@ class Capture(private val ctx: Context) {
         val iso = ae.get(CaptureResult.SENSOR_SENSITIVITY)!!
         val minExp = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)!!.lower
 
-        val normal = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply { addTarget(raw.surface) }
+        val normal = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(raw.surface); addTarget(jpeg.surface)
+            set(CaptureRequest.JPEG_QUALITY, 95.toByte())   // no JPEG_ORIENTATION: same sensor orientation as the RAW
+        }
         // ponytail: fixed -4 EV; a night scene with bare bulbs may want -6 EV (adaptive bracket if halos still clip)
         val short = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(raw.surface)
@@ -107,7 +117,7 @@ class Capture(private val ctx: Context) {
             set(CaptureRequest.SENSOR_EXPOSURE_TIME, maxOf(exp / 16, minExp))
             set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         }
-        images.clear()
+        images.clear(); jpegs.clear()
         val results = ArrayBlockingQueue<TotalCaptureResult>(2)
         s.captureBurst(listOf(normal.build(), short.build()), object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) { results.offer(res) }
@@ -115,6 +125,11 @@ class Capture(private val ctx: Context) {
         val res = List(2) { results.poll(5, SECONDS) ?: error("sin resultado de captura") }
         val imgs = List(2) { images.poll(5, SECONDS) ?: error("sin imagen RAW") }
         val report = StringBuilder("cámara $id  RAW_SENSOR ${rawSize.width}x${rawSize.height}\n")
+        jpegs.poll(5, SECONDS)?.let { j ->
+            val b = j.planes[0].buffer; val bytes = ByteArray(b.remaining()).also(b::get); j.close()
+            File(dir, "$name.jpg").writeBytes(bytes)
+            report.appendLine("$name.jpg: JPEG del teléfono ${jpegSize.width}x${jpegSize.height}")
+        } ?: report.appendLine("sin JPEG del teléfono")
         for ((k, suffix) in listOf("", "_short").withIndex()) {
             val r = res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == imgs[k].timestamp }
             val out = File(dir, "$name$suffix.dng")
@@ -142,7 +157,7 @@ class Capture(private val ctx: Context) {
         yuv?.close(); yuv = null
     }
 
-    fun release() { close(); raw.close(); thread.quitSafely() }
+    fun release() { close(); raw.close(); jpeg.close(); thread.quitSafely() }
 
     /** adb mode: open without a preview, let auto-exposure settle, shoot. */
     fun run(name: String = "capture"): String = try {
