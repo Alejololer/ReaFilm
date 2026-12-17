@@ -176,6 +176,7 @@ class Bench(private val ctx: Context) {
                 sampler(pFinish, "uExp", 0, texExp)
                 sampler(pFinish, "uHalo", 1, acc[0])
                 sampler(pFinish, "uChroma", 4, pyr[1])
+                sampler(pFinish, "uChroma2", 5, pyr[3])
                 fun v3(key: String) = fm.getJSONArray(key).let { a -> FloatArray(3) { a.getDouble(it).toFloat() } }
                 glUniform3fv(loc(pFinish, "uHaloTint"), 1, v3("halo_tint"), 0)
                 glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)

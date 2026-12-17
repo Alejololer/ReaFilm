@@ -5,6 +5,7 @@ layout(local_size_x = 16, local_size_y = 16) in;
 uniform highp sampler2D uExp;     // scene-linear RGB, full res
 uniform highp sampler2D uHalo;    // pyramid sum, half res
 uniform highp sampler2D uChroma;  // scene blurred to quarter res (pyramid level 2): colour without sensor noise
+uniform highp sampler2D uChroma2; // 1/16 res (level 4): flat areas, where the 1/4 res colour still shows noise blotches
 uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density (r, g, b = cyan, magenta, yellow layers)
 uniform highp sampler3D uPrint;   // negative layer densities -> display sRGB
 layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
@@ -45,8 +46,16 @@ void main() {
     // but coarser. ponytail: always on; colour edges bleed ~4 px at 12 MP, invisible at print size. If it shows
     // on fine colour detail at low ISO, scale it by ISO (not in the DNG meta yet).
     vec3 s = texelFetch(uExp, p, 0).rgb;
-    vec3 b = texture(uChroma, uv).rgb;
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    vec3 b = texture(uChroma, uv).rgb;
+    // In the corners the lens shading gain (up to ~5x) leaves 1/4 res colour noise as soft blotches 10-30 px wide.
+    // Where the 1/16 res colour agrees with the 1/4 res one (same chromaticity within noise), take the 1/16 one; at a
+    // real colour edge they disagree and the 1/4 res colour stays, so edges don't bleed. ponytail: fixed thresholds
+    // in chromaticity (rgb/Y); scale them with ISO x shading gain if blotches remain at very high ISO.
+    vec3 b2 = texture(uChroma2, uv).rgb;
+    vec3 c1 = b / max(dot(b, Y), 1e-6), c2 = b2 / max(dot(b2, Y), 1e-6);
+    float edge = smoothstep(0.06, 0.18, length(c1 - c2) / max(length(c2), 1e-6));
+    b = mix(b2 * (dot(b, Y) / max(dot(b2, Y), 1e-6)), b, edge);
     s = b * (dot(s, Y) / max(dot(b, Y), 1e-6));
     vec3 e = uLayerM * s;
     // Light that crossed the emulsion bounces off the base and re-exposes the bottom (red-sensitive) layer.
