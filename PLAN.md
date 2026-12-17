@@ -46,6 +46,7 @@ Fecha: 2026-12-16
       - **Corregido:** de noche la simulación subía la exposición hasta parecer de día (fotómetro propio, hasta 12×). Ahora usa la exposición de la cámara.
       - **Sospechas para el benchmark contra película real:** el piso de madera bajo bombillos sale rosado-lila con Vision3 500T (una película de tungsteno debería dejarlo cálido/natural); los árboles bajo farolas salen amarillo-dorado intenso.
   12. ✅ **Fase 2b cerrada (17 dic), veredicto de Alejo:** la simulación gana claramente a un buen filtro; un filtro no puede imitar el grano ni cómo interactúa la luz (halo, luces). Esa física es lo que diferencia a ReaFilm. No se repite la votación ni se hacen las escenas de día. Después de los votos se corrigieron color y halo contra película real (CineStill 800T de noche, 35mmc): matriz de color por CCT, sin recorte de negativos, matriz de capas ajustada (verdes), halo ×7 con rodilla 2× (ver [CAMBIOS.md](CAMBIOS.md)).
+  14. **Benchmark exacto en la PC (17 dic):** `tools/pcrender.py` corre los mismos shaders en la GPU de la PC (paridad con el teléfono 0,16 niveles; 12–16 ms por foto). Versiones exactas medidas: fp32 invisible (0,11 niveles), halo con FFT 0,06 niveles de media, LUT ΔE máx. 0,85. **Cristal por cristal** (`crystal.comp`, ~7 s la foto en la RTX 5060 Ti): el benchmark encontró tres diferencias del grano estadístico y se corrigieron en el atajo (varianza ∝ f, tamaño de nube, la imagen también pasa por las nubes); ahora en la cuña de grises y en recortes reales coinciden dentro del 2–6 %. Falta: la prueba del triángulo a ciegas de Alejo (`samples/triangulo`, `tools/triangulo.py`) y el tiempo de cristal por cristal en el teléfono.
   13. **Siguiente: benchmark del render exacto en la GPU de la PC (RTX 5060 Ti 16 GB).** Un render sin ninguno de los atajos de CAMBIOS.md (columna "versión exacta"), con su tiempo, y una prueba a ciegas atajos contra exacto: ¿se nota? Es la base del modo Extra Pro (Fase 6) y del enlace con la PC (Fase 4).
   7. Cámara mínima en la app ✅ (visor + disparador; guarda `foto_<fecha>.dng` + `_short.dng`). Se usa para tomar las fotos de prueba.
   5. **Prueba justa contra filtro** (ver Fase 2b).
@@ -246,6 +247,8 @@ El Z Flip 7 es el teléfono de desarrollo, no el objetivo. Nada en el motor pued
 - Sin cuentas, sin analítica, sin internet salvo la PC local y el chequeo de versión. Las fotos nunca salen del teléfono ni de tu PC.
 
 ### Enlace con la PC
+
+**Por USB, para quien tiene la depuración USB activa (17 dic):** el teléfono no puede mandarle trabajo a la PC por sí solo: con ADB la PC siempre da las órdenes. El programa de la PC (un `.exe` empaquetado) detecta el teléfono al conectarlo y corre `adb reverse tcp:<puerto> tcp:<puerto>`; así la app ve el servidor de la PC en `localhost` sin Wi-Fi. Para el usuario: "conecto el cable y funciona". Queda como extra; el Wi-Fi con QR sigue siendo el modo principal porque la depuración USB es técnica para amigos.
 
 **Modo principal: Wi-Fi local con QR.**
 
