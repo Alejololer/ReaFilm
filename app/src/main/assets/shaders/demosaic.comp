@@ -98,6 +98,10 @@ void main() {
         vec3 col = sc * ((cam.r + cam.g + cam.b) / max(sc.r + sc.g + sc.b, 1e-6));
         cam = mix(cam, col, clipped);
     }
-    vec3 scene = max(uCamToScene * cam, vec3(0.0)) * uGain;
+    // No clamp here: saturated colours (LED-lit leaves, an orange floor under bulbs) fall outside linear sRGB with a
+    // negative channel, but the film's layers can still see them. Camera -> sRGB -> layers is one linear map, so the
+    // negative part must reach the layer matrix; finish.comp clamps the layer exposures instead. Clamping here made
+    // up to 39 % of the lit pixels lose their blue: trees under street lights went yellow-gold.
+    vec3 scene = (uCamToScene * cam) * uGain;
     imageStore(uOut, p, vec4(scene, 1.0));
 }
