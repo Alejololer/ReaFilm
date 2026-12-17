@@ -302,18 +302,19 @@ def chart(models):
 # Halation: how much of the light bounced back from the base re-exposes each layer (red layer sits nearest the base).
 AH = {"strong": (0.01, 0.001, 0.0),   # Kodak still films: anti-halation backing, almost no halo
       "weak": (0.04, 0.005, 0.0),
-      "none": (0.25, 0.04, 0.0)}      # rem-jet removed (CineStill) or no backing (Harman Phoenix): red-orange halos
+      "none": (1.75, 0.28, 0.0)}      # rem-jet removed (CineStill): red-orange halos. ×7 vs the first guess, measured
+                                      # against real CineStill 800T night scans (35mmc): R−G +36…+79 around point lights
 # Grain: RMS granularity relative to Portra 400 = 10, scaled by Kodak's Print Grain Index (Portra 400 PGI 37,
 # Gold 200 PGI 44, E-4050 / E-7022). Films without published data: estimates from reviews, marked "est.".
 P = "kodak_portra_endura"
 CATALOG = {  # app id: (negative, paper, spec)
     "portra400": ("kodak_portra_400", P, dict(nombre="Retrato 400", rms=10,
         descripcion="Natural y suave, piel cálida. Neutra de día; naranja con bombillos.")),
-    "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"],  # pushed: est.
+    "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"], halo_radius_um=250.0,  # pushed: est.; radius: ref. glow peaks 280–600 µm, gone by ~1.4 mm
         descripcion="Hecha para luz de bombillo: de noche neutra con halos rojos; de día azul-turquesa.")),
     "gold200": ("kodak_gold_200", P, dict(nombre="Oro 200", rms=12,
         descripcion="Cálida y amarilla, de álbum familiar. Mejor con sol.")),
-    "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(0.2, 0.05, 0.0),  # est.
+    "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(1.4, 0.35, 0.0), halo_radius_um=250.0,  # est., same ×7 as CineStill
         descripcion="Grano grueso y halos rojos alrededor de las luces (sin capa antihalo). Día y noche.")),
     "purpura": ("kodak_portra_400", P, dict(nombre="Púrpura", rms=14,  # est.
         keep_grey=True, mix=[[.5, .5, 0], [0, 0, 1], [0, .5, .5]],   # cyan<-red+green, magenta<-blue, yellow<-green+blue
