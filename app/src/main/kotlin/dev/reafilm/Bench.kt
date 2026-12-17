@@ -49,8 +49,11 @@ class Bench(private val ctx: Context) {
         val rmsGranularity = fm.getDouble("rms_granularity")
         val cloudUm = fm.getDouble("cloud_um")   // dye cloud Gaussian σ (~15 µm across)
         val cloudArea = maxOf(umPerPx * umPerPx, 4 * Math.PI * cloudUm * cloudUm)
-        val grainSigma = (rmsGranularity / 1000 * Math.sqrt(1810.0 / cloudArea)).toFloat()  // in layer density
-        val cloudPx = cloudUm / umPerPx
+        // × K_STAT: measured calibration to the datasheet at D = 1 (tools/cuna.py), keep in step with pcrender.py
+        val grainSigma = (rmsGranularity / 1000 * Math.sqrt(1810.0 / cloudArea) * (10 / 9.3)).toFloat()  // in layer density
+        // A cloud straddling pixel edges correlates neighbours beyond its own σ: + the pixel box variance (1/12) per
+        // side. With it the statistical grain has the crystal-by-crystal grain's noise spectrum (tools/cuna.py).
+        val cloudPx = Math.sqrt(cloudUm * cloudUm / (umPerPx * umPerPx) + 1.0 / 6)
         // 3x3 Gaussian weights (centre, edge, corner), scaled so the blurred uniform noise (var 1/12) has variance 1
         val cw = doubleArrayOf(1.0, exp(-0.5 / (cloudPx * cloudPx)), exp(-1.0 / (cloudPx * cloudPx)))
         val cNorm = 1 / Math.sqrt((cw[0] * cw[0] + 4 * cw[1] * cw[1] + 4 * cw[2] * cw[2]) / 12)

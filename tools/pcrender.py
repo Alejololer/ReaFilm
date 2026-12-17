@@ -27,6 +27,10 @@ EXACT = ("fp32", "halo", "cristal")
 FIN_STORE = "imageStore(uOut, p, vec4(textureLod(uPrint, w, 0.0).rgb, 1.0));"
 HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
 OUT8 = "layout(rgba8, binding = 0)"
+# Measured calibration to the datasheet RMS at D = 1 (tools/cuna.py): the 48 µm aperture also cuts through dye
+# clouds at its edge, so the point-crystal formula gives ~15 % less granularity than it aims for.
+K_CRYSTAL = (8.5 / 10) ** 2    # fewer, heavier crystals
+K_STAT = 10 / 9.3              # keep in step with Bench.kt
 TILE = 256   # crystal pass: one dispatch per 256x256 tile, finish() between, under the ~2 s GPU watchdog
 
 
@@ -68,8 +72,10 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     fm = json.loads((ASSETS / "films" / f"{film}.json").read_text())
     cloud_um = fm["cloud_um"]
     cloud_area = max(um_per_px ** 2, 4 * math.pi * cloud_um ** 2)
-    grain_sigma = fm["rms_granularity"] / 1000 * math.sqrt(1810.0 / cloud_area)
-    cloud_px = cloud_um / um_per_px
+    grain_sigma = fm["rms_granularity"] / 1000 * math.sqrt(1810.0 / cloud_area) * K_STAT
+    # A cloud straddling pixel edges correlates neighbours beyond its own σ: + the variance of the pixel box (1/12)
+    # on each side (1/6). With it the statistical grain has the crystal grain's noise spectrum (tools/cuna.py).
+    cloud_px = math.sqrt(cloud_um ** 2 / um_per_px ** 2 + 1 / 6)
     cw = [1.0, math.exp(-0.5 / cloud_px ** 2), math.exp(-1.0 / cloud_px ** 2)]
     cnorm = 1 / math.sqrt((cw[0] ** 2 + 4 * cw[1] ** 2 + 4 * cw[2] ** 2) / 12)
     cloud_w = [c * cnorm for c in cw]
@@ -93,7 +99,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         s48 = fm["rms_granularity"] / 1000   # σ(D) through the 48 µm datasheet aperture (area 1810 µm²)
         # Poisson crystals, developed with probability f: var(D over A) = d_max² f / (λ A). Matched to the
         # datasheet at f = 1/2, the point where the statistical grain is calibrated too.
-        lam_px = [0.5 * dm ** 2 / (s48 ** 2 * 1810) * um_per_px ** 2 for dm in fm["d_max"]]
+        lam_px = [0.5 * dm ** 2 / (s48 ** 2 * 1810) * um_per_px ** 2 * K_CRYSTAL for dm in fm["d_max"]]
 
     def tex(size, comps, dtype, data=None, linear=True):
         t = ctx.texture(size, comps, data, dtype=dtype)
