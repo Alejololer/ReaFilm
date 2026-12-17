@@ -16,12 +16,12 @@ XYZ_TO_SRGB = np.array([[3.2406, -1.5372, -0.4986],
 CH = {"R": 0, "G": 1, "B": 2}
 
 
-def auto_gain(cam_rgb_small, m):
-    """Mid-grey metering on a 2x2-binned preview: geometric mean of luminance -> 0.18."""
-    lum = (cam_rgb_small @ m.T) @ np.array([0.2126, 0.7152, 0.0722])
-    lum = lum[lum > 1e-5]
-    geo = float(np.exp(np.mean(np.log(lum)))) if lum.size else 0.18
-    return float(np.clip(0.18 / geo, 0.25, 64.0))
+# Exposure: trust the camera's auto-exposure, like a film camera's meter. In daylight our old mid-grey meter
+# (geometric mean -> 0.18) agreed with it at gain ~1.6-2.0; at night it metered the black sky and pushed up to 12x
+# (+2.7 EV over the camera: lamps, sky and lit buildings blown, photos unusable). The camera's AE already decides how
+# dark a night should look, and when it runs out of shutter/ISO the photo is darker, as film would be.
+# ponytail: one constant, the median daylight gain of the Z Flip 7; per-phone calibration if other phones look off.
+CAMERA_GAIN = 1.85
 
 
 def gain_maps(opcodes):
@@ -68,24 +68,9 @@ def from_dng(path):
     # Camera -> XYZ keeps the scene illuminant (no white balance) -> linear sRGB.
     m = XYZ_TO_SRGB @ np.linalg.inv(cam_from_xyz)
     h, w = bayer.shape
-    blk = np.array(black).reshape(2, 2)
-    q = (bayer[: h // 2 * 2, : w // 2 * 2].astype(np.float64)
-         - np.tile(blk, (h // 2, w // 2))) / (white - blk.mean())
-    small = np.zeros((h // 2, w // 2, 3))
-    cnt = np.zeros(3)
-    for i, (x, y) in enumerate([(0, 0), (1, 0), (0, 1), (1, 1)]):
-        small[..., cfa[i]] += q[y::2, x::2]
-        cnt[cfa[i]] += 1
-    small = np.clip(small / cnt, 0, None)[::8, ::8]
-    if shading:  # meter what the shader will see: mean of the 4 gain maps, upsampled bilinearly
-        from PIL import Image
-        g = np.mean(shading["maps"], axis=0).reshape(shading["h"], shading["w"]).astype(np.float32)
-        g = np.asarray(Image.fromarray(g, "F").resize(small.shape[1::-1], Image.BILINEAR))
-        small = np.minimum(small * g[..., None], 1.0)
-    small = small.reshape(-1, 3)
     clip_white = cam_from_xyz @ np.array([0.9505, 1.0, 1.089])  # camera response to D65 white
     meta = dict(width=w, height=h, cfa=cfa, black=black, white=white,
-                cam_to_scene=m.flatten().tolist(), gain=auto_gain(small, m), frame_mm=36.0,
+                cam_to_scene=m.flatten().tolist(), gain=CAMERA_GAIN, frame_mm=36.0,
                 clip_white=(clip_white / clip_white.max()).tolist(), source=path.name)
     if shading:
         meta["shading"] = shading
