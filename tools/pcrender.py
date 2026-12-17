@@ -41,7 +41,7 @@ def pyramid_kernel(run_pyramid, size, tex_in, upload):
     for dy in range(4):
         for dx in range(4):
             img = np.zeros((h, w, 4), np.float32)
-            img[h // 2 + dy, w // 2 + dx] = 1.0
+            img[h // 2 + dy, w // 2 + dx] = 1e4   # not 1: the far tail (~1e-7 of the peak) underflows in fp16
             upload(tex_in, img)
             r = run_pyramid()                          # half res
             r = np.asarray(Image.fromarray(r[..., 1]).resize((w, h), Image.BILINEAR))   # as finish samples it
@@ -50,7 +50,9 @@ def pyramid_kernel(run_pyramid, size, tex_in, upload):
     return np.fft.ifftshift(k)                         # centre at (0, 0) for the FFT
 
 
-def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None):
+def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
+           debug=None, shaders=None):
+    """shaders: {name: GLSL body} to try a variant of a pass without touching the app's shaders."""
     """density: write layer densities (float) instead of the print, to measure grain.
     crop: (x, y, w, h), the crystal pass only runs there and only that part is returned.
     scene: (h, w, 3) scene-linear array instead of a photo (synthetic wedges); `name` is then ignored."""
@@ -81,13 +83,17 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     cloud_w = [c * cnorm for c in cw]
 
     def src(k, layers=False):
-        s = (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
+        s = (shaders or {}).get(k) or (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
         if "fp32" in exact:
             s = s.replace("rgba16f", "rgba32f")
         if (density or layers) and OUT8 in s:   # only the passes that write the final image
             s = s.replace(OUT8, "layout(rgba32f, binding = 0)")
         if density and FIN_STORE in s:
             s = s.replace(FIN_STORE, "imageStore(uOut, p, vec4(d, 1.0));")
+        if "halo" in exact and k == "finish":   # the exact halo is uploaded at full res, not on pyramid level 1
+            hs = "fp / (2.0 * vec2(textureSize(uHalo, 0)))"
+            assert s.count(hs) == 1
+            s = s.replace(hs, "fp / vec2(textureSize(uHalo, 0))")
         if layers:   # finish.comp up to the halo, then stop: the layer exposure the crystals sample
             assert s.count(HALO_LINE) == 1
             s = s.replace(HALO_LINE, HALO_LINE + "\n    imageStore(uOut, p, vec4(e, 1.0)); return;")
@@ -220,6 +226,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                         return np.frombuffer(acc[0].read(), fl).reshape(sizes[0][1], sizes[0][0], 4).astype(np.float32)
                     k = np.fft.fftshift(pyramid_kernel(run_pyr, (w, h), probe, lambda t, a: t.write(a.tobytes())))
                     probe.release()
+                    halo_pass()   # the probe overwrote the pyramid, which also feeds the chroma: rebuild it
                     cy, cx = h // 2, w // 2
                     k = k[cy - PAD:cy + PAD + 1, cx - PAD:cx + PAD + 1]
                     kp = np.zeros((h + 2 * PAD, w + 2 * PAD)); kp[:k.shape[0], :k.shape[1]] = k
@@ -254,6 +261,12 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                         ctx.finish()
                 ctx.memory_barrier()
             timed("cristal por cristal", crystal)
+    if debug is not None:   # scene-linear exposure and the halo the finish pass saw, for measurements
+        fl = np.float16 if fdt == "f2" else np.float32
+        debug["scene"] = np.frombuffer(tex_exp.read(), fl).reshape(h, w, 4)[..., :3].astype(np.float32)
+        hw, hh = tex_halo.size
+        debug["halo"] = np.frombuffer(tex_halo.read(), np.float32 if tex_halo.dtype == "f4" else fl).reshape(
+            hh, hw, 4)[..., :3].astype(np.float32)
     img = np.frombuffer(tex_out.read(), np.float32 if density else np.uint8).reshape(h, w, 4)[..., :3]
     if crop:
         x0, y0, cw_, ch_ = crop
