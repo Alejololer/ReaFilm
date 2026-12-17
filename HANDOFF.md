@@ -48,7 +48,11 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
 
 ## Cómo retomar
 
-- **Repo:** https://github.com/Alejololer/ReaFilm. Las fotos de prueba **no** están en el repo: copia `samples/` desde la PC original o toma nuevas con la app.
+- **Repo:** https://github.com/Alejololer/ReaFilm. Las fotos de prueba **no** están en el repo: copia `samples/` desde la PC original o tráelas del celular.
+- **Fotos en el celular:** todas las tomadas con la app (incluida `foto_20261216_202450`: los dos RAW `.dng` y `_short.dng`, el JPEG del teléfono, los `.u16`/`.json` ya convertidos y el último render) están en la carpeta interna de la app, `/sdcard/Android/data/dev.reafilm/files`. No salen en la galería y **Android las borra si se desinstala la app**. Para traerlas a otra PC por USB:
+  ```powershell
+  adb pull /sdcard/Android/data/dev.reafilm/files samples\phone
+  ```
 - **Python:** `.venv` con numpy, rawpy, tifffile, Pillow y moderngl 5.13. Los scripts de `tools/` se corren desde `tools/` (`cd tools; ..\.venv\Scripts\python.exe pcrender.py ...`).
 - **Teléfono:** depuración USB activa; `tools/bench.ps1` compila, instala, mide y trae el JPEG.
 - **Herramientas útiles:**
