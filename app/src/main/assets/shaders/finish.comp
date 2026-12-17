@@ -45,7 +45,15 @@ void main() {
     // layer, below). Keep each pixel's luminance and take its colour from the quarter-res blur, like 4:2:0 video
     // but coarser. ponytail: always on; colour edges bleed ~4 px at 12 MP, invisible at print size. If it shows
     // on fine colour detail at low ISO, scale it by ISO (not in the DNG meta yet).
-    vec3 s = texelFetch(uExp, p, 0).rgb;
+    // The image also goes through the dye clouds: each developed crystal spreads its dye over a few µm, so the film's
+    // own image is the exposure blurred by the cloud (same 3x3 kernel as the grain, normalised to sum 1). Without it
+    // the statistical mode was sharper and kept the sensor noise crisp; crystal by crystal blurs both (tools/cuna.py).
+    float wSum = uCloudW.x + 4.0 * uCloudW.y + 4.0 * uCloudW.z;
+    vec3 s = (uCloudW.x * texelFetch(uExp, p, 0).rgb
+           + uCloudW.y * (texelFetch(uExp, p + ivec2(-1, 0), 0).rgb + texelFetch(uExp, p + ivec2(1, 0), 0).rgb
+                        + texelFetch(uExp, p + ivec2(0, -1), 0).rgb + texelFetch(uExp, p + ivec2(0, 1), 0).rgb)
+           + uCloudW.z * (texelFetch(uExp, p + ivec2(-1, -1), 0).rgb + texelFetch(uExp, p + ivec2(1, -1), 0).rgb
+                        + texelFetch(uExp, p + ivec2(-1, 1), 0).rgb + texelFetch(uExp, p + ivec2(1, 1), 0).rgb)) / wSum;
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
     vec3 b = texture(uChroma, uv).rgb;
     // In the corners the lens shading gain (up to ~5x) leaves 1/4 res colour noise as soft blotches 10-30 px wide.
