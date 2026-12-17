@@ -1,5 +1,4 @@
-// Dual-Kawase upsample + weighted sum: acc_i = w_i * level_i + up(acc_{i+1}).
-// The weights shape the halo kernel as a sum of Gaussians (set from the radius in µm).
+// Upsample by 2 with a cubic B-spline (4 bilinear taps) + weighted sum: acc_i = w_i * level_i + up(acc_{i+1}).
 layout(local_size_x = 16, local_size_y = 16) in;
 
 uniform highp sampler2D uLevel;   // pyramid level i
@@ -8,20 +7,27 @@ uniform float uWeight;
 uniform float uHasCoarse;
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
+vec4 bspline(highp sampler2D t, vec2 uv) {
+    vec2 sz = vec2(textureSize(t, 0));
+    vec2 x = uv * sz - 0.5;
+    vec2 i = floor(x), f = x - i;
+    vec2 f2 = f * f, f3 = f2 * f;
+    vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    vec2 w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    vec2 w3 = f3 / 6.0;
+    vec2 g0 = w0 + w1, g1 = w2 + w3;
+    vec2 h0 = (i - 1.0 + w1 / g0 + 0.5) / sz;
+    vec2 h1 = (i + 1.0 + w3 / g1 + 0.5) / sz;
+    return g0.y * (g0.x * texture(t, h0) + g1.x * texture(t, vec2(h1.x, h0.y)))
+         + g1.y * (g0.x * texture(t, vec2(h0.x, h1.y)) + g1.x * texture(t, h1));
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(uOut);
     if (p.x >= sz.x || p.y >= sz.y) return;
-    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
-    vec2 h = 0.5 / vec2(textureSize(uCoarse, 0));
-    vec4 up = texture(uCoarse, uv + vec2(-2.0 * h.x, 0.0))
-            + texture(uCoarse, uv + vec2( 2.0 * h.x, 0.0))
-            + texture(uCoarse, uv + vec2(0.0, -2.0 * h.y))
-            + texture(uCoarse, uv + vec2(0.0,  2.0 * h.y))
-            + 2.0 * (texture(uCoarse, uv + vec2(-h.x, -h.y))
-                   + texture(uCoarse, uv + vec2( h.x, -h.y))
-                   + texture(uCoarse, uv + vec2(-h.x,  h.y))
-                   + texture(uCoarse, uv + vec2( h.x,  h.y)));
-    vec4 c = texture(uLevel, uv) * uWeight + uHasCoarse * up / 12.0;
+    vec2 uvc = (vec2(p) + 0.5) * 0.5 / vec2(textureSize(uCoarse, 0));   // pixel-aligned, see down.comp
+    vec4 c = texelFetch(uLevel, p, 0) * uWeight + uHasCoarse * bspline(uCoarse, uvc);
     imageStore(uOut, p, c);
 }

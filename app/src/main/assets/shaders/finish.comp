@@ -39,7 +39,8 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(uOut);
     if (p.x >= sz.x || p.y >= sz.y) return;
-    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    // Pyramid levels are pixel-aligned (down.comp): level L texel t covers full-res pixels [t·2^L, (t+1)·2^L).
+    vec2 fp = vec2(p) + 0.5;
 
     // Chroma noise: at high ISO the sensor adds coloured speckle, which film never has (its noise is grain, per
     // layer, below). Keep each pixel's luminance and take its colour from the quarter-res blur, like 4:2:0 video
@@ -55,19 +56,19 @@ void main() {
            + uCloudW.z * (texelFetch(uExp, p + ivec2(-1, -1), 0).rgb + texelFetch(uExp, p + ivec2(1, -1), 0).rgb
                         + texelFetch(uExp, p + ivec2(-1, 1), 0).rgb + texelFetch(uExp, p + ivec2(1, 1), 0).rgb)) / wSum;
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
-    vec3 b = texture(uChroma, uv).rgb;
+    vec3 b = texture(uChroma, fp / (4.0 * vec2(textureSize(uChroma, 0)))).rgb;
     // In the corners the lens shading gain (up to ~5x) leaves 1/4 res colour noise as soft blotches 10-30 px wide.
     // Where the 1/16 res colour agrees with the 1/4 res one (same chromaticity within noise), take the 1/16 one; at a
     // real colour edge they disagree and the 1/4 res colour stays, so edges don't bleed. ponytail: fixed thresholds
     // in chromaticity (rgb/Y); scale them with ISO x shading gain if blotches remain at very high ISO.
-    vec3 b2 = texture(uChroma2, uv).rgb;
+    vec3 b2 = texture(uChroma2, fp / (16.0 * vec2(textureSize(uChroma2, 0)))).rgb;
     vec3 c1 = b / max(dot(b, Y), 1e-6), c2 = b2 / max(dot(b2, Y), 1e-6);
     float edge = smoothstep(0.06, 0.18, length(c1 - c2) / max(length(c2), 1e-6));
     b = mix(b2 * (dot(b, Y) / max(dot(b2, Y), 1e-6)), b, edge);
     s = b * (dot(s, Y) / max(dot(b, Y), 1e-6));
     vec3 e = uLayerM * s;
     // Light that crossed the emulsion bounces off the base and re-exposes the bottom (red-sensitive) layer.
-    vec3 h = uLayerM * texture(uHalo, uv).rgb;
+    vec3 h = uLayerM * texture(uHalo, fp / (2.0 * vec2(textureSize(uHalo, 0)))).rgb;
     // Only light spilled in from brighter surroundings: on a flat area the bounce is uniform and the lab's
     // printer lights cancel it, so it must not tint the frame. ponytail: lab correction as "excess over local".
     // "Local" is the quarter-res blur, not the pixel: against the noisy pixel, every pixel below its own mean

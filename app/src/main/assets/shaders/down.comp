@@ -1,4 +1,5 @@
-// Dual-Kawase downsample (5 bilinear taps). Builds the pyramid for halation/diffusion.
+// Downsample by 2 with a separable binomial [1 7 21 35 35 21 7 1]/128 per axis (16 bilinear taps): much less aliasing than
+// 5-tap Dual-Kawase, so a light's halo no longer depends on where it falls on the coarse grid.
 layout(local_size_x = 16, local_size_y = 16) in;
 
 uniform highp sampler2D uSrc;
@@ -8,12 +9,15 @@ void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(uOut);
     if (p.x >= sz.x || p.y >= sz.y) return;
-    vec2 uv = (vec2(p) + 0.5) / vec2(sz);
+    // Pixel-aligned levels: coarse texel p covers source texels 2p and 2p+1, whatever the sizes. Scaling uv by the
+    // size ratio instead (765 -> 383 is 1.997x) drifts the filter's phase across the frame: a shift-variant halo.
     vec2 h = 1.0 / vec2(textureSize(uSrc, 0));
-    vec4 c = texture(uSrc, uv) * 4.0
-           + texture(uSrc, uv + vec2(-h.x, -h.y))
-           + texture(uSrc, uv + vec2( h.x, -h.y))
-           + texture(uSrc, uv + vec2(-h.x,  h.y))
-           + texture(uSrc, uv + vec2( h.x,  h.y));
-    imageStore(uOut, p, c / 8.0);
+    vec2 uv = (2.0 * vec2(p) + 1.0) * h;
+    // per axis: taps at ±0.5 texel (weight 10) and ±(1.5 + 1/6) texel (5 + 1 merged in one bilinear tap, weight 6)
+    const float o[4] = float[4](-2.625, -0.875, 0.875, 2.625);   // binomial [1 7 21 35 35 21 7 1] / 128, merged in pairs
+    const float wt[4] = float[4](8.0, 56.0, 56.0, 8.0);
+    vec4 c = vec4(0.0);
+    for (int j = 0; j < 4; j++) for (int i = 0; i < 4; i++)
+        c += wt[i] * wt[j] * texture(uSrc, uv + vec2(o[i], o[j]) * h);
+    imageStore(uOut, p, c / 16384.0);
 }
