@@ -64,8 +64,11 @@ void main() {
     // printer lights cancel it, so it must not tint the frame. ponytail: lab correction as "excess over local".
     // "Local" is the quarter-res blur, not the pixel: against the noisy pixel, every pixel below its own mean
     // got extra red (rectified noise), a red veil over high-ISO shadows (+12 R in dark areas at ISO 2400).
+    // Knee: only spill beyond 2x the local level counts. Point lights are 10-1000x their surroundings and keep
+    // their ring; sky-vs-shadow (2-4x), texture and noise no longer rectify into a red veil over the frame.
+    // ponytail: fixed knee, a per-film knob if a film needs softer edge halation.
     vec3 l = uLayerM * b;
-    e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - dot(uHaloSrc, l), 0.0);
+    e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);
 
     // Grain: each dye layer develops independently; its dye clouds spread each grain over a few µm, so the
     // noise is white noise blurred by a Gaussian of the cloud size, renormalised to unit variance.
