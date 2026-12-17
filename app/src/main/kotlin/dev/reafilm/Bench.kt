@@ -1,7 +1,14 @@
 package dev.reafilm
 
 import android.content.Context
+import android.content.ContentValues
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.net.Uri
+import android.opengl.EGLContext
+import android.opengl.EGLDisplay
+import android.opengl.EGLSurface
+import android.provider.MediaStore
 import android.opengl.EGL14
 import android.opengl.EGLConfig
 import android.opengl.EGLExt
@@ -19,8 +26,20 @@ import kotlin.math.ln
 class Bench(private val ctx: Context) {
     private val dir = ctx.getExternalFilesDir(null)!!
 
-    fun run(name: String, runs: Int, halo: Float = 1f, grain: Float = 1f, film: String = "portra400"): String {
+    /** Set by [run] when the photo went to the phone's gallery (Pictures/ReaFilm). */
+    var published: Uri? = null
+    private var egl: Triple<EGLDisplay, EGLContext, EGLSurface>? = null
+
+    /** [rotation]: degrees to turn the output upright. [publish]: save to the gallery instead of `<name>.out.jpg`.
+     *  [crystal]: Extra Pro, crystal-by-crystal grain (beta: slow, tiled). */
+    fun run(name: String, runs: Int, halo: Float = 1f, grain: Float = 1f, film: String = "portra400",
+            rotation: Int = 0, publish: Boolean = false, crystal: Boolean = false): String {
         initEgl()
+        try { return develop(name, runs, halo, grain, film, rotation, publish, crystal) } finally { releaseEgl() }
+    }
+
+    private fun develop(name: String, runs: Int, halo: Float, grain: Float, film: String,
+                        rotation: Int, publish: Boolean, crystal: Boolean): String {
         val out = StringBuilder()
         val ext = glGetString(GL_EXTENSIONS) ?: ""
         out.appendLine("GL_VERSION: ${glGetString(GL_VERSION)}")
@@ -63,6 +82,13 @@ class Bench(private val ctx: Context) {
         val pDown = program("down.comp")
         val pUp = program("up.comp")
         val pFinish = program("finish.comp")
+        // Extra Pro: finish.comp up to the halo writes each layer's exposure, then crystal.comp develops the crystals.
+        val pLayers = if (crystal) program("finish.comp") { s ->
+            check(HALO_LINE in s) { "finish.comp: falta la línea del halo" }
+            s.replace(HALO_LINE, "$HALO_LINE\n    imageStore(uOut, p, vec4(e, 1.0)); return;")
+                .replace("layout(rgba8, binding = 0)", "layout(rgba16f, binding = 0)")
+        } else 0
+        val pCrystal = if (crystal) program("crystal.comp") else 0
 
         val layerM = FloatArray(9) { fm.getJSONArray("layer_matrix").getDouble(it).toFloat() }
         val curves = fm.getJSONArray("curves")
@@ -97,6 +123,7 @@ class Bench(private val ctx: Context) {
         val pyr = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val acc = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val texOut = tex(w, h, GL_RGBA8, linear = false)
+        val texLayers = if (crystal) tex(w, h, GL_RGBA16F, linear = false) else 0
         // Lens shading gain map, one channel per CFA position; 1x1 of ones when the photo has none.
         val sh = meta.optJSONObject("shading")
         val shW = sh?.getInt("w") ?: 1
@@ -174,7 +201,7 @@ class Bench(private val ctx: Context) {
                     dispatch(sizes[i].first, sizes[i].second)
                 }
             }
-            timed("grano + curva + copia") {
+            fun finishUniforms(pFinish: Int) {
                 glUseProgram(pFinish)
                 sampler(pFinish, "uExp", 0, texExp)
                 sampler(pFinish, "uHalo", 1, acc[0])
@@ -196,8 +223,39 @@ class Bench(private val ctx: Context) {
                 glUniform1f(loc(pFinish, "uLutMax"), fm.getDouble("lut_max").toFloat())
                 glUniform3f(loc(pFinish, "uCloudW"), cloudW[0], cloudW[1], cloudW[2])
                 glUniform1ui(loc(pFinish, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
+            }
+            timed("grano + curva + copia") {
+                finishUniforms(pFinish)
                 image(texOut, GL_RGBA8)
                 dispatch(w, h)
+            }
+            if (crystal) timed("cristal por cristal") {
+                finishUniforms(pLayers)
+                glUniform3f(loc(pLayers, "uCloudW"), 1f, 0f, 0f)   // the crystals' own clouds blur the image
+                image(texLayers, GL_RGBA16F)
+                dispatch(w, h)
+                glUseProgram(pCrystal)
+                sampler(pCrystal, "uE", 0, texLayers)
+                sampler(pCrystal, "uCurves", 2, texCurves)
+                glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, texPrint)
+                glUniform1i(loc(pCrystal, "uPrint"), 3)
+                glUniform2f(loc(pCrystal, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
+                glUniform3f(loc(pCrystal, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
+                glUniform1f(loc(pCrystal, "uLutMax"), fm.getDouble("lut_max").toFloat())
+                // Poisson crystals developed with probability f: matched to the datasheet at f = 1/2 (as pcrender.py)
+                val s48 = rmsGranularity / 1000
+                val lam = FloatArray(3) { (0.5 * dMax.getDouble(it).let { d -> d * d } / (s48 * s48 * 1810) * umPerPx * umPerPx * K_CRYSTAL).toFloat() }
+                glUniform3f(loc(pCrystal, "uLambda"), lam[0], lam[1], lam[2])
+                glUniform1f(loc(pCrystal, "uCloud"), (cloudUm / umPerPx).toFloat())
+                glUniform1ui(loc(pCrystal, "uSeed"), (run + 1) * -1640531535 + 12345)
+                image(texOut, GL_RGBA8)
+                // one tile per dispatch, finished before the next: under the GPU watchdog
+                for (ty in 0 until h step TILE) for (tx in 0 until w step TILE) {
+                    glUniform2i(loc(pCrystal, "uOffset"), tx, ty)
+                    glDispatchCompute(TILE / 16, TILE / 16, 1)
+                    glFinish()
+                }
+                glMemoryBarrier(GL_ALL_BARRIER_BITS)
             }
             timed("lectura") {
                 glBindFramebuffer(GL_FRAMEBUFFER, fbo)
@@ -214,7 +272,19 @@ class Bench(private val ctx: Context) {
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         pixels.rewind()
         bmp.copyPixelsFromBuffer(pixels)
-        File(dir, "$name.out.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        val upright = if (rotation % 360 == 0) bmp
+            else Bitmap.createBitmap(bmp, 0, 0, w, h, Matrix().apply { postRotate(rotation.toFloat()) }, false).also { bmp.recycle() }
+        if (publish) {
+            val cr = ctx.contentResolver
+            val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "ReaFilm_${name.removePrefix("foto_")}_$film${if (crystal) "_cristal" else ""}.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ReaFilm")
+            })!!
+            cr.openOutputStream(uri)!!.use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            published = uri
+        } else File(dir, "$name.out.jpg").outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+        upright.recycle()
         val jpegMs = (System.nanoTime() - t0) / 1e6
 
         // Median of the runs, dropping the first (shader compile + driver warm-up).
@@ -227,7 +297,7 @@ class Bench(private val ctx: Context) {
         }
         out.appendLine("  %-24s %8.1f".format("TOTAL GPU", gpuTotal))
         out.appendLine("  %-24s %8.1f".format("JPEG (CPU)", jpegMs))
-        out.appendLine("salida: ${File(dir, "$name.out.jpg")}")
+        out.appendLine("salida: ${published ?: File(dir, "$name.out.jpg")}")
         File(dir, "$name.report.txt").writeText(out.toString())
         return out.toString()
     }
@@ -246,10 +316,19 @@ class Bench(private val ctx: Context) {
         val c = EGL14.eglCreateContext(d, cfg[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
         val s = EGL14.eglCreatePbufferSurface(d, cfg[0], intArrayOf(EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE), 0)
         check(EGL14.eglMakeCurrent(d, s, s, c)) { "eglMakeCurrent" }
+        egl = Triple(d, c, s)
     }
 
-    private fun program(asset: String): Int {
-        val src = HEADER + ctx.assets.open("shaders/$asset").bufferedReader().readText()
+    /** Frees the context and with it every texture (~400 MB at 12 MP): a new one per photo. */
+    private fun releaseEgl() {
+        val (d, c, s) = egl ?: return
+        EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+        EGL14.eglDestroySurface(d, s); EGL14.eglDestroyContext(d, c)
+        egl = null
+    }
+
+    private fun program(asset: String, edit: (String) -> String = { it }): Int {
+        val src = HEADER + edit(ctx.assets.open("shaders/$asset").bufferedReader().readText())
         val sh = glCreateShader(GL_COMPUTE_SHADER)
         glShaderSource(sh, src)
         glCompileShader(sh)
@@ -292,6 +371,9 @@ class Bench(private val ctx: Context) {
     }
 
     companion object {
+        const val HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
+        const val K_CRYSTAL = 0.85 * 0.85   // keep in step with tools/pcrender.py
+        const val TILE = 256
         // The PC side prepends "#version 430" instead; shader bodies are shared.
         const val HEADER = "#version 310 es\nprecision highp float;\nprecision highp int;\n" +
             "precision highp sampler2D;\nprecision highp sampler3D;\nprecision highp usampler2D;\nprecision highp image2D;\n"

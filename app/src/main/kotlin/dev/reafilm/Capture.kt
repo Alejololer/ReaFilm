@@ -21,6 +21,8 @@ import android.os.HandlerThread
 import android.util.Size
 import android.view.Surface
 import android.view.SurfaceHolder
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
@@ -40,6 +42,7 @@ class Capture(private val ctx: Context) {
                 .contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW)
     }
     private val ch = cm.getCameraCharacteristics(id)
+    val sensorOrientation: Int = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
     private val map = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)!!
     private val rawSize = map.getOutputSizes(ImageFormat.RAW_SENSOR).maxBy { it.width * it.height }
 
@@ -109,6 +112,7 @@ class Capture(private val ctx: Context) {
         val normal = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(raw.surface); addTarget(jpeg.surface)
             set(CaptureRequest.JPEG_QUALITY, 95.toByte())   // no JPEG_ORIENTATION: same sensor orientation as the RAW
+            set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         }
         // ponytail: fixed -4 EV; a night scene with bare bulbs may want -6 EV (adaptive bracket if halos still clip)
         val short = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
@@ -130,8 +134,12 @@ class Capture(private val ctx: Context) {
             File(dir, "$name.jpg").writeBytes(bytes)
             report.appendLine("$name.jpg: JPEG del teléfono ${jpegSize.width}x${jpegSize.height}")
         } ?: report.appendLine("sin JPEG del teléfono")
+        val rs = imgs.map { img -> res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == img.timestamp } }
+        // What tools/dng2bayer.py makes on the PC, straight from Camera2: the engine's input, so the phone develops alone.
+        File(dir, "$name.json").writeText(meta(rs[0], rs[1]).toString())
+        for ((k, suffix) in listOf("", ".short").withIndex()) File(dir, "$name$suffix.u16").writeBytes(bayer(imgs[k]))
         for ((k, suffix) in listOf("", "_short").withIndex()) {
-            val r = res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == imgs[k].timestamp }
+            val r = rs[k]
             val out = File(dir, "$name$suffix.dng")
             out.outputStream().use { o ->
                 DngCreator(ch, r).setOrientation(orientation()).writeImage(o, imgs[k])
@@ -140,6 +148,66 @@ class Capture(private val ctx: Context) {
             report.appendLine("${out.name}: ${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1e6)} ms  ISO ${r.get(CaptureResult.SENSOR_SENSITIVITY)}")
         }
         return report.toString().also { File(dir, "$name.report.txt").writeText(it) }
+    }
+
+    /** RAW_SENSOR plane -> tightly packed little-endian uint16 rows. */
+    private fun bayer(img: Image): ByteArray {
+        val p = img.planes[0]; val b = p.buffer; val w = img.width; val h = img.height
+        val out = ByteArray(w * h * 2)
+        for (y in 0 until h) { b.position(y * p.rowStride); b.get(out, y * w * 2, w * 2) }
+        return out
+    }
+
+    /** The engine's photo metadata, as tools/dng2bayer.py computes it from the DNG (keep the two in step). */
+    private fun meta(r: TotalCaptureResult, short: TotalCaptureResult): JSONObject {
+        val cfa = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
+            0 -> intArrayOf(0, 1, 1, 2); 1 -> intArrayOf(1, 0, 2, 1); 2 -> intArrayOf(1, 2, 0, 1); else -> intArrayOf(2, 1, 1, 0)
+        }
+        val pat = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)!!
+        val black = r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.map { it.toDouble() }
+            ?: listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).map { (x, y) -> pat.getOffsetForIndex(x, y).toDouble() }
+        val white = r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)!!
+        fun mat(k: CameraCharacteristics.Key<android.hardware.camera2.params.ColorSpaceTransform>) =
+            ch.get(k)?.let { t -> DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() } }
+        val m1 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)!!
+        val m2 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+        val neutral = r.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it.toDouble() }?.toDoubleArray()
+        var camFromXyz = m1
+        if (m2 != null && neutral != null) {   // ColorMatrix interpolated in 1/CCT for the scene light (dng2bayer.color_matrix)
+            val cct = mapOf(17 to 2856.0, 21 to 6504.0, 20 to 5503.0, 23 to 5003.0, 2 to 3200.0, 3 to 2856.0, 1 to 5500.0, 22 to 7504.0)
+            val c1 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt()] ?: 6504.0
+            val c2 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()] ?: 2856.0
+            var t = 5000.0
+            repeat(20) {
+                val w = ((1 / t - 1 / c2) / (1 / c1 - 1 / c2)).coerceIn(0.0, 1.0)
+                camFromXyz = DoubleArray(9) { w * m1[it] + (1 - w) * m2[it] }
+                val xyz = mul(inv(camFromXyz), neutral)
+                val x = xyz[0] / xyz.sum(); val y = xyz[1] / xyz.sum(); val n = (x - 0.3320) / (0.1858 - y)
+                t = (449 * n * n * n + 3525 * n * n + 6823.3 * n + 5520.33).coerceIn(1500.0, 15000.0)
+            }
+        }
+        val xyzToSrgb = doubleArrayOf(3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570)
+        val camToScene = mmul(xyzToSrgb, inv(camFromXyz))
+        val cw = mul(camFromXyz, doubleArrayOf(0.9505, 1.0, 1.089)).let { v -> v.map { it / v.max() } }
+        fun ev(x: TotalCaptureResult) = x.get(CaptureResult.SENSOR_EXPOSURE_TIME)!! * x.get(CaptureResult.SENSOR_SENSITIVITY)!!.toDouble()
+        val j = JSONObject()
+            .put("width", rawSize.width).put("height", rawSize.height)
+            .put("cfa", JSONArray(cfa.toList())).put("black", JSONArray(black)).put("white", white.toDouble())
+            .put("cam_to_scene", JSONArray(camToScene.toList())).put("gain", 1.85).put("frame_mm", 36.0)
+            .put("clip_white", JSONArray(cw)).put("short_ratio", ev(r) / ev(short))
+        // ponytail: assumes RAW size == active array, true on the Z Flip 7; crop the map if a phone differs
+        r.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
+            // per CFA position (x + 2y): which RGGB channel (R, G even = red row, G odd = blue row, B) sits there
+            val chan = when (cfa.toList()) {
+                listOf(0, 1, 1, 2) -> intArrayOf(0, 1, 2, 3); listOf(1, 0, 2, 1) -> intArrayOf(1, 0, 3, 2)
+                listOf(1, 2, 0, 1) -> intArrayOf(2, 3, 0, 1); else -> intArrayOf(3, 2, 1, 0)
+            }
+            val maps = JSONArray()
+            for (c in chan) maps.put(JSONArray(List(m.rowCount * m.columnCount) { k ->
+                m.getGainFactor(c, k % m.columnCount, k / m.columnCount).toDouble() }))
+            j.put("shading", JSONObject().put("w", m.columnCount).put("h", m.rowCount).put("maps", maps))
+        }
+        return j
     }
 
     /** Phone held upright (the app is portrait-only). */
@@ -163,4 +231,13 @@ class Capture(private val ctx: Context) {
     fun run(name: String = "capture"): String = try {
         open(null); Thread.sleep(1500); shoot(name)
     } finally { release() }
+}
+
+private fun mul(m: DoubleArray, v: DoubleArray) = DoubleArray(3) { i -> m[3 * i] * v[0] + m[3 * i + 1] * v[1] + m[3 * i + 2] * v[2] }
+private fun mmul(a: DoubleArray, b: DoubleArray) = DoubleArray(9) { k -> (0 until 3).sumOf { a[k / 3 * 3 + it] * b[it * 3 + k % 3] } }
+private fun inv(m: DoubleArray): DoubleArray {
+    val (a, b, c, d, e) = m; val f = m[5]; val g = m[6]; val h = m[7]; val i = m[8]
+    val det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+    return doubleArrayOf(e * i - f * h, c * h - b * i, b * f - c * e, f * g - d * i, a * i - c * g, c * d - a * f,
+        d * h - e * g, b * g - a * h, a * e - b * d).map { it / det }.toDoubleArray()
 }

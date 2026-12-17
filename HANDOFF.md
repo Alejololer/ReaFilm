@@ -34,6 +34,16 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
   - **Prueba del triángulo** estadístico contra cristal: 9/12, estadísticamente visible. Según el usuario, la diferencia es mínima y costó mucho encontrarla; cristal queda para los muy exigentes.
   - **Halo:** la pirámide nueva (binomial + B-spline, alineada a píxel) ya no depende de la posición de la luz. Contra la FFT exacta queda máx ≤ 0,4 en 2 fotos, 10 en 202440 y 36 en 202450.
 
+## App beta (17-12-2026, versión para salir a tomar fotos)
+
+- **Cámara:** visor con marco, botón de película arriba (nombre y descripción de cada una), disparador rojo y botón GALERÍA.
+- **Revelado en el teléfono al disparar:** la app arma sola la entrada del motor desde Camera2 (`Capture.meta()`, el equivalente de `dng2bayer.py`: matriz de color según la luz, sombreado del lente, negro/blanco, disparo corto) y revela con la película elegida.
+- **Galería:** el JPEG va a la galería del teléfono, en `Pictures/ReaFilm` (sobrevive si se desinstala la app). La galería de la app muestra esas fotos con botón COMPARTIR.
+- **Orientación:** se toma del sensor de orientación al disparar, así que las fotos horizontales ya salen derechas.
+- **Modo CRISTAL β** (Extra Pro): cristal por cristal en el teléfono, ~60 s por foto. Avisa antes de activarse. Coincide con la PC (|d| 0,38 en bloques 8×8).
+- Los RAW (`.dng` y `_short.dng`) se siguen guardando en la carpeta interna para la PC; las copias de trabajo `.u16` se borran.
+- **Pendiente:** comparar el JSON que arma el teléfono contra el de `dng2bayer.py` con la misma foto, y verificar el flujo completo con el disparador.
+
 ## Por hacer (en orden)
 
 1. **Ubicar la zona de 36 niveles en 202450** (Vision3 500T, grano apagado): el halo de la pirámide contra la FFT exacta. Hay que comparar los bloques 8×8 con `render(..., debug=D)` (`D['halo']`, `D['scene']`) y mirar si son luces grandes, cola del núcleo o bordes.
