@@ -1,0 +1,78 @@
+// Extra Pro, "cristal por cristal": grain from individual crystals instead of per-pixel statistics.
+// Input: the exposure of each layer per pixel (finish.comp up to the halo, written before the grain), full res.
+// Each pixel is a cell holding Poisson(λ) crystals per layer at random positions. A crystal develops when its own
+// threshold (uniform, hashed) is below f = curve(exposure at the crystal's position) / d_max, so the mean density is
+// exactly the datasheet curve; what changes is only the grain, which now comes from counting crystals. A developed
+// crystal leaves a Gaussian dye cloud (σ = cloud_um) holding d_max/λ of density·area, integrated over each pixel.
+// Dispatched in tiles (uOffset): ~10^12 crystal visits per 12 MP frame would trip the GPU watchdog in one go.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+uniform highp sampler2D uE;       // layer exposure (r, g, b layers), full res, linear
+uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density
+uniform highp sampler3D uPrint;   // negative layer densities -> display sRGB
+layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
+
+uniform vec2 uLogE;
+uniform vec3 uDMax;
+uniform float uLutMax;
+uniform vec3 uLambda;   // expected crystals per pixel, per layer (from the datasheet RMS granularity)
+uniform float uCloud;   // dye cloud σ in pixels
+uniform uint uSeed;
+uniform ivec2 uOffset;  // tile origin
+
+uint pcg(uint v) {
+    uint s = v * 747796405u + 2891336453u;
+    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+float u01(uint h) { return (float(h >> 8u) + 0.5) / 16777216.0; }
+
+// erf, Abramowitz & Stegun 7.1.26 (|error| < 1.5e-7)
+float erf_(float x) {
+    float t = 1.0 / (1.0 + 0.3275911 * abs(x));
+    float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * exp(-x * x);
+    return sign(x) * y;
+}
+// Share of a unit Gaussian cloud centred at offset d (px) that falls inside a 1-px-wide pixel, per axis.
+float box(float d) {
+    float k = 0.70710678 / uCloud;
+    return 0.5 * (erf_((d + 0.5) * k) - erf_((d - 0.5) * k));
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) + uOffset;
+    ivec2 sz = imageSize(uOut);
+    if (p.x >= sz.x || p.y >= sz.y) return;
+    vec2 centre = vec2(p) + 0.5;
+    const int R = 2;   // cells within 2.5 px: a cloud of σ 0.7 px leaves < 1e-3 of itself past that
+    vec3 d = vec3(0.0);
+    for (int c = 0; c < 3; c++) {
+        float lam = uLambda[c];
+        for (int cy = -R; cy <= R; cy++) for (int cx = -R; cx <= R; cx++) {
+            ivec2 q = p + ivec2(cx, cy);
+            uint h0 = pcg((uint(q.y) * 65537u + uint(q.x)) * 3u + uint(c) ^ uSeed);
+            // crystal count: Poisson(λ), normal approximation (λ is in the hundreds)
+            float z = sqrt(-2.0 * log(u01(h0))) * cos(6.2831853 * u01(pcg(h0)));
+            int n = max(int(floor(lam + sqrt(lam) * z + 0.5)), 0);
+            float sum = 0.0;
+            for (int k = 0; k < n; k++) {
+                uint h = pcg(h0 ^ (uint(k + 1) * 2654435769u));
+                uint h2 = pcg(h);
+                vec2 pos = vec2(q) + vec2(u01(h), u01(h2));
+                float wgt = box(pos.x - centre.x) * box(pos.y - centre.y);
+                if (wgt < 1e-6) continue;   // too far to matter: skip the texture fetch
+                float ev = texture(uE, pos / vec2(sz))[c];
+                float logE = log(max(ev, 1e-9)) / 2.302585;
+                float t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+                float f = textureLod(uCurves, vec2(t, 0.5), 0.0)[c] / uDMax[c];
+                if (u01(pcg(h2)) < f) sum += wgt;
+            }
+            d[c] += sum;
+        }
+    }
+    d *= uDMax / uLambda;
+
+    float lutN = float(textureSize(uPrint, 0).x);
+    vec3 w = (clamp(d / uLutMax, 0.0, 1.0) * (lutN - 1.0) + 0.5) / lutN;
+    imageStore(uOut, p, vec4(textureLod(uPrint, w, 0.0).rgb, 1.0));
+}
