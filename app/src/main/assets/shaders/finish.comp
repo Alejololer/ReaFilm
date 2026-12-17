@@ -53,7 +53,10 @@ void main() {
     vec3 h = uLayerM * texture(uHalo, uv).rgb;
     // Only light spilled in from brighter surroundings: on a flat area the bounce is uniform and the lab's
     // printer lights cancel it, so it must not tint the frame. ponytail: lab correction as "excess over local".
-    e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - dot(uHaloSrc, e), 0.0);
+    // "Local" is the quarter-res blur, not the pixel: against the noisy pixel, every pixel below its own mean
+    // got extra red (rectified noise), a red veil over high-ISO shadows (+12 R in dark areas at ISO 2400).
+    vec3 l = uLayerM * b;
+    e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - dot(uHaloSrc, l), 0.0);
 
     // Grain: each dye layer develops independently; its dye clouds spread each grain over a few µm, so the
     // noise is white noise blurred by a Gaussian of the cloud size, renormalised to unit variance.

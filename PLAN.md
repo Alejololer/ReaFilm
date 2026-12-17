@@ -41,7 +41,8 @@ Fecha: 2026-12-16
      - **Halo:** con fondo oscuro se ve como en la película: rosado-rojo alrededor de una luz roja y cálido alrededor de los faros. Se queda en 1.
      - **Luces de color quemadas:** el umbral de señal para el color del disparo corto dibujaba parches de borde duro en una caja de luz verde. Se quitó: dentro de lo quemado el color siempre sale del corto y el color a ¼ limpia el ruido. Una caja verde muy sobreexpuesta sale amarilla con centro blanco en Retrato 400 (la capa roja también se expone); verde en Oro y Fénix. **Por confirmar** contra spektrafilm o fotos reales de neón.
      - Detalle de cada cambio en [CAMBIOS.md](CAMBIOS.md).
-  10. **Siguiente:** la Fase 2b (prueba justa contra filtro) y la comparación con spektrafilm en la PC.
+  10. ✅ **Fotos de noche sin vidrio (2, 18:57–18:58, ISO 731 y 2427):** mucho más limpias; las puntas de estrella y el reflejo cian alrededor de la farola ya están con halo 0 (lente del teléfono). El halo 1 da un resplandor cálido-rojo como el de CineStill. Se arregló un velo rojo en las sombras de ISO alto (el halo se comparaba contra el píxel con ruido; ver [CAMBIOS.md](CAMBIOS.md)).
+  11. **Siguiente:** la Fase 2b (prueba justa contra filtro) y la comparación con spektrafilm en la PC.
   7. Cámara mínima en la app ✅ (visor + disparador; guarda `foto_<fecha>.dng` + `_short.dng`). Se usa para tomar las fotos de prueba.
   5. **Prueba justa contra filtro** (ver Fase 2b).
 
