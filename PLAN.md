@@ -42,7 +42,9 @@ Fecha: 2026-12-16
      - **Luces de color quemadas:** el umbral de señal para el color del disparo corto dibujaba parches de borde duro en una caja de luz verde. Se quitó: dentro de lo quemado el color siempre sale del corto y el color a ¼ limpia el ruido. Una caja verde muy sobreexpuesta sale amarilla con centro blanco en Retrato 400 (la capa roja también se expone); verde en Oro y Fénix. **Por confirmar** contra spektrafilm o fotos reales de neón.
      - Detalle de cada cambio en [CAMBIOS.md](CAMBIOS.md).
   10. ✅ **Fotos de noche sin vidrio (2, 18:57–18:58, ISO 731 y 2427):** mucho más limpias; las puntas de estrella y el reflejo cian alrededor de la farola ya están con halo 0 (lente del teléfono). El halo 1 da un resplandor cálido-rojo como el de CineStill. Se arregló un velo rojo en las sombras de ISO alto (el halo se comparaba contra el píxel con ruido; ver [CAMBIOS.md](CAMBIOS.md)).
-  11. **Siguiente:** la Fase 2b (prueba justa contra filtro) y la comparación con spektrafilm en la PC.
+  11. **Fase 2b en curso (16 dic):** la cámara guarda RAW + JPEG del teléfono de la misma toma; `tools/filtro.py` (filtro de referencia), `tools/prueba2b.ps1` (una escena) y `tools/votar.py` (votación a ciegas local). 6 escenas de noche × 2 películas, con el filtro sobre el JPEG de Camera2 (alineado píxel a píxel) y aparte sobre la foto del modo Noche de Samsung (otra toma, categoría `noche_samsung`): 24 pares. Color y brillo del filtro igualados a la simulación en los medios tonos (≤ 2 niveles). **Falta:** votos de Alejo, las 4 escenas de día y los chequeos medibles.
+      - **Visto de paso:** de noche la simulación sube la exposición hasta parecer de día (el `gain` automático mide como un fotómetro); una película a mano de noche sale más oscura. Afecta a los dos lados del A/B por igual (el filtro se iguala al brillo de la simulación), pero hay que revisarlo después.
+  12. **Siguiente:** terminar la 2b y la comparación con spektrafilm en la PC.
   7. Cámara mínima en la app ✅ (visor + disparador; guarda `foto_<fecha>.dng` + `_short.dng`). Se usa para tomar las fotos de prueba.
   5. **Prueba justa contra filtro** (ver Fase 2b).
 
