@@ -76,6 +76,40 @@ def smooth_basis(illum):
     return np.stack([r, g, 1 - r - g], 1)                       # n x 3
 
 
+def _training_set(seed=7, n=3000):
+    """Plausible reflectances: 1-3 Gaussian bands plus a floor, kept in [0.01, 0.95] (no negative lobes), plus
+    sigmoids for edges such as a leaf's red edge or an orange's cut-off."""
+    rng = np.random.default_rng(seed); out = []
+    for _ in range(n):
+        r = np.full(len(WL), rng.uniform(0.01, 0.2))
+        for _ in range(rng.integers(1, 4)):
+            r += rng.uniform(0.05, 0.8) * np.exp(-0.5 * ((WL - rng.uniform(380, 780)) / rng.uniform(15, 120)) ** 2)
+        if rng.random() < 0.4:
+            r += rng.uniform(0.1, 0.7) / (1 + np.exp(-(WL - rng.uniform(450, 720)) / rng.uniform(5, 40)) * rng.choice([1, -1]))
+        out.append(np.clip(r, 0.01, 0.95))
+    return np.array(out)
+
+
+TRAIN = _training_set()
+TRAIN_LIGHTS = [planck(t) for t in (2700, 3200, 4000, 5000, 6504, 7500)]
+
+
+def fit_layer_matrix(sens):
+    """3x3 from scene-linear sRGB (no white balance, D65 white = 1) to the exposure of each layer (columns of
+    `sens`), least squares over the training reflectances under lights from 2700 K to 7500 K, relative error.
+    Replaces a min-curvature RGB->spectrum basis whose negative lobes (-0.8 at 680 nm) sent a leaf's light into the
+    red layer and starved the blue one 2.5x: greens printed yellow-olive, even in daylight."""
+    y = xyz(planck(ILLUM["D65"]))[1]
+    rgb, e = [], []
+    for L in TRAIN_LIGHTS:
+        spec = TRAIN * L
+        rgb.append((spec @ CMF / y) @ XYZ_TO_SRGB.T)
+        e.append(spec @ sens)
+    rgb, e = np.concatenate(rgb), np.concatenate(e)
+    w = 1 / np.maximum(rgb @ SRGB_TO_XYZ[1], 1e-4)              # relative error: dark colours count as much
+    return np.linalg.lstsq(rgb * w[:, None], e * w[:, None], rcond=None)[0].T
+
+
 def load(name):
     d = json.loads((FILMS / f"{name}.json").read_text())
     D = {k: np.array(v, float) if isinstance(v, list) else v for k, v in d["data"].items()}
@@ -139,9 +173,7 @@ def bake(film_name, paper_name, spec=None):
     pi, P = load(paper_name)
     sens = 10 ** F["log_sensitivity"]                           # n x 3, relative spectral sensitivity
     sens = np.nan_to_num(sens)
-    basis_d65 = smooth_basis(planck(ILLUM["D65"]))
-    scene = planck(ILLUM["D65"])[:, None] * basis_d65           # n x 3: spectrum per unit of scene R, G, B
-    m = sens.T @ scene                                          # 3x3: scene RGB -> layer exposure
+    m = fit_layer_matrix(sens)                                  # 3x3: scene RGB -> layer exposure
 
     # Exposure: an 18 % grey under the film's own reference light lands at log E = 0 on the green layer.
     ref = planck(ILLUM[fi["reference_illuminant"]])
@@ -158,12 +190,12 @@ def bake(film_name, paper_name, spec=None):
         t = 10 ** -np.nan_to_num(F["base_density"])
         s2 = sens * t[:, None]
         s2[:, 2] *= wratten25(WL + 95)                           # yellow filter: cuts below ~500 nm
-        m = (s2.T @ scene) / norm
+        m = fit_layer_matrix(s2) / norm
         m /= (m @ np.full(3, 0.18)).max()                         # metered for the brightest layer (+stops, as people do)
     elif spec.get("sens") == "pan_red":
         # one panchromatic layer behind a red filter; every colour lands on the film's own grey scale
         pan = (sens / sens.max(0)).sum(1) * wratten25()
-        p = pan @ scene
+        p = fit_layer_matrix(pan[:, None])[0]
         p /= p @ np.full(3, 0.18)                                 # metered through the filter
         m = np.outer(grey_ref, p)
     if "mix" in spec:
