@@ -119,7 +119,8 @@ class Bench(private val ctx: Context) {
         val levels = 7
         val sizes = ArrayList<Pair<Int, Int>>()
         var lw = w; var lh = h
-        repeat(levels) { lw = maxOf(1, (lw + 1) / 2); lh = maxOf(1, (lh + 1) / 2); sizes += lw to lh }
+        // + MARGIN texels on each side: the halo spilling past the frame edge (down.comp), keep in step with pcrender.py
+        repeat(levels) { lw = maxOf(1, (lw + 1) / 2); lh = maxOf(1, (lh + 1) / 2); sizes += (lw + 2 * MARGIN) to (lh + 2 * MARGIN) }
         val pyr = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val acc = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val texOut = tex(w, h, GL_RGBA8, linear = false)
@@ -188,6 +189,7 @@ class Bench(private val ctx: Context) {
                 glUseProgram(pDown)
                 for (i in 0 until levels) {
                     sampler(pDown, "uSrc", 0, if (i == 0) texExp else pyr[i - 1])
+                    glUniform1f(loc(pDown, "uSrcMargin"), if (i == 0) 0f else MARGIN.toFloat())
                     image(pyr[i], GL_RGBA16F)
                     dispatch(sizes[i].first, sizes[i].second)
                 }
@@ -374,6 +376,7 @@ class Bench(private val ctx: Context) {
         const val HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
         const val K_CRYSTAL = 0.85 * 0.85   // keep in step with tools/pcrender.py
         const val TILE = 256
+        const val MARGIN = 4
         // The PC side prepends "#version 430" instead; shader bodies are shared.
         const val HEADER = "#version 310 es\nprecision highp float;\nprecision highp int;\n" +
             "precision highp sampler2D;\nprecision highp sampler3D;\nprecision highp usampler2D;\nprecision highp image2D;\n"

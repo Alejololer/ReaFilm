@@ -46,8 +46,8 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
 
 ## Por hacer (en orden)
 
-1. **Ubicar la zona de 36 niveles en 202450** (Vision3 500T, grano apagado): el halo de la pirámide contra la FFT exacta. Hay que comparar los bloques 8×8 con `render(..., debug=D)` (`D['halo']`, `D['scene']`) y mirar si son luces grandes, cola del núcleo o bordes.
-2. **Probar la pirámide nueva en el teléfono** (`tools/bench.ps1 -Name foto_20261216_202450 -Film vision500t`). Hay que comprobar que coincide con la PC (antes era |d| 0,16 en 8×8) y que el tiempo no sube.
+1. ~~Zona de 36 niveles del halo en 202450~~ **Resuelto (17-12):** era el borde del cuadro. Fuera del cuadro ahora no hay luz y la pirámide guarda márgenes. Atajo contra exacto ≤ 2,2 niveles (bloques 8×8) en las 4 fotos; teléfono contra PC 0,24 de media.
+2. ~~Probar la pirámide nueva en el teléfono~~ Hecho: halo ~10 ms.
 3. Grano estadístico contra cristal: averiguar por qué la media difiere 1–3 niveles y el grano fino 3–11 %. Las sospechas son Jensen (curva aplicada después de desenfocar) y el recorte `max(d+n,0)`. Luego, prueba del triángulo de nuevo (`tools/triangulo.py`).
 4. Medir cristal por cristal en el teléfono (por mosaicos, sin que salte el watchdog) e integrarlo como Extra Pro con su aviso de tiempo y batería.
 5. Comparar contra spektrafilm en la PC: neón verde que sale amarillo, árbol amarillo bajo LED.

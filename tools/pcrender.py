@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "app/src/main/assets"
 HEADER = "#version 430\n"   # the phone prepends "#version 310 es" + precisions; bodies are shared
 LEVELS = 7
+MARGIN = 4   # texels kept outside the frame on every pyramid level (down.comp)
 PAD = 768   # exact halo: kernel support (level 7 = 128 px, weight ~2 %), well inside
 
 
@@ -91,7 +92,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         if density and FIN_STORE in s:
             s = s.replace(FIN_STORE, "imageStore(uOut, p, vec4(d, 1.0));")
         if "halo" in exact and k == "finish":   # the exact halo is uploaded at full res, not on pyramid level 1
-            hs = "fp / (2.0 * vec2(textureSize(uHalo, 0)))"
+            hs = "(fp / 2.0 + MARGIN) / vec2(textureSize(uHalo, 0))"
             assert s.count(hs) == 1
             s = s.replace(hs, "fp / vec2(textureSize(uHalo, 0))")
         if layers:   # finish.comp up to the halo, then stop: the layer exposure the crystals sample
@@ -127,7 +128,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     sizes, lw, lh = [], w, h
     for _ in range(LEVELS):
         lw, lh = max(1, (lw + 1) // 2), max(1, (lh + 1) // 2)
-        sizes.append((lw, lh))
+        sizes.append((lw + 2 * MARGIN, lh + 2 * MARGIN))
     pyr = [tex(s, 4, fdt) for s in sizes]
     acc = [tex(s, 4, fdt) for s in sizes]
     tex_halo = acc[0]
@@ -186,6 +187,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             p = prog["down"]
             for i in range(LEVELS):
                 sampler(p, "uSrc", 0, (source or tex_exp) if i == 0 else pyr[i - 1])
+                setu(p, "uSrcMargin", 0.0 if i == 0 else float(MARGIN))
                 pyr[i].bind_to_image(0, read=False, write=True)
                 dispatch(p, sizes[i])
             p = prog["up"]
@@ -223,7 +225,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                     probe = tex((w, h), 4, "f4")
                     def run_pyr():
                         halo_pass(probe)
-                        return np.frombuffer(acc[0].read(), fl).reshape(sizes[0][1], sizes[0][0], 4).astype(np.float32)
+                        return np.frombuffer(acc[0].read(), fl).reshape(sizes[0][1], sizes[0][0], 4).astype(np.float32)[
+                            MARGIN:-MARGIN, MARGIN:-MARGIN]
                     k = np.fft.fftshift(pyramid_kernel(run_pyr, (w, h), probe, lambda t, a: t.write(a.tobytes())))
                     probe.release()
                     halo_pass()   # the probe overwrote the pyramid, which also feeds the chroma: rebuild it
@@ -232,8 +235,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                     kp = np.zeros((h + 2 * PAD, w + 2 * PAD)); kp[:k.shape[0], :k.shape[1]] = k
                     cache["kf"] = np.fft.rfft2(np.roll(kp, (-PAD, -PAD), (0, 1)))
                 scene = np.frombuffer(tex_exp.read(), fl).reshape(h, w, 4).astype(np.float32)
-                # edge padding = the clamp-to-edge sampling of the pyramid; no wrap-around
-                out = [np.fft.irfft2(np.fft.rfft2(np.pad(scene[..., c], PAD, mode="edge")) * cache["kf"],
+                # zero padding: no light outside the frame (the camera gate), as down.comp; no wrap-around
+                out = [np.fft.irfft2(np.fft.rfft2(np.pad(scene[..., c], PAD)) * cache["kf"],
                                      s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(3)]
                 tex_halo = tex((w, h), 4, "f4", np.stack(out + [np.ones((h, w))], -1).astype(np.float32).tobytes())
             timed("halo exacto (FFT, CPU)", exact_halo)
@@ -267,6 +270,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         hw, hh = tex_halo.size
         debug["halo"] = np.frombuffer(tex_halo.read(), np.float32 if tex_halo.dtype == "f4" else fl).reshape(
             hh, hw, 4)[..., :3].astype(np.float32)
+        if tex_halo is acc[0]:   # the pyramid's level keeps a margin outside the frame
+            debug["halo"] = debug["halo"][MARGIN:-MARGIN, MARGIN:-MARGIN]
     img = np.frombuffer(tex_out.read(), np.float32 if density else np.uint8).reshape(h, w, 4)[..., :3]
     if crop:
         x0, y0, cw_, ch_ = crop
