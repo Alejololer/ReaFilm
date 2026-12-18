@@ -51,6 +51,14 @@ def pyramid_kernel(run_pyramid, size, tex_in, upload):
     return np.fft.ifftshift(k)                         # centre at (0, 0) for the FFT
 
 
+def gtri(k, s):
+    """(Gaussian σ = s px ⊗ triangle [-1, 1]) at offset k: a dye cloud integrated over the cell its crystal sits in and
+    over the pixel it lands on. The dye-cloud image blur, crystal by crystal, in expectation."""
+    n = 400
+    return sum((1 - abs(t)) * math.exp(-0.5 * ((k - t) / s) ** 2)
+               for t in (-1 + (i + 0.5) * 2 / n for i in range(n))) * 2 / n / (s * math.sqrt(2 * math.pi))
+
+
 def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
            debug=None, shaders=None):
     """shaders: {name: GLSL body} to try a variant of a pass without touching the app's shaders."""
@@ -82,6 +90,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     cw = [1.0, math.exp(-0.5 / cloud_px ** 2), math.exp(-1.0 / cloud_px ** 2)]
     cnorm = 1 / math.sqrt((cw[0] ** 2 + 4 * cw[1] ** 2 + 4 * cw[2] ** 2) / 12)
     cloud_w = [c * cnorm for c in cw]
+    img_w = [gtri(k, cloud_um / um_per_px) for k in range(3)]
 
     def src(k, layers=False):
         s = (shaders or {}).get(k) or (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
@@ -208,7 +217,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             tex_print.use(location=3); setu(p, "uPrint", 3)
             setu(p, "uLayerM", mat3(fm["layer_matrix"]))
             setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
-            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uCloudW", tuple(cloud_w))
+            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uCloudW", tuple(cloud_w)); setu(p, "uImgW", tuple(img_w))
             setu(p, "uSeed", ((seed_run + run + 1) * -1640531535) & 0xFFFFFFFF)   # same seeds as Bench.kt
         def finish():
             p = prog["finish"]
@@ -245,7 +254,6 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             def crystal():
                 p = prog["layers"]   # same uniforms as finish
                 finish_uniforms(p)
-                setu(p, "uCloudW", (1.0, 0.0, 0.0))   # no dye-cloud blur here: the crystals' own clouds do it
                 tex_layers.bind_to_image(0, read=False, write=True)
                 dispatch(p, (w, h))
                 p = prog["crystal"]
@@ -272,6 +280,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             hh, hw, 4)[..., :3].astype(np.float32)
         if tex_halo is acc[0]:   # the pyramid's level keeps a margin outside the frame
             debug["halo"] = debug["halo"][MARGIN:-MARGIN, MARGIN:-MARGIN]
+        if tex_layers is not None:   # layer exposure the crystals sampled
+            debug["layers"] = np.frombuffer(tex_layers.read(), np.float32).reshape(h, w, 4)[..., :3].copy()
     img = np.frombuffer(tex_out.read(), np.float32 if density else np.uint8).reshape(h, w, 4)[..., :3]
     if crop:
         x0, y0, cw_, ch_ = crop

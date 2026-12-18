@@ -19,6 +19,7 @@ uniform vec3 uHaloSrc;       // which layer's light reaches the base (red: it ge
 uniform float uHaloStrength; // 0 none, 1 real film, 2 exaggerated
 uniform float uGrain;        // grain multiplier (user control, 1 = the real film)
 uniform float uGrainSigma;   // σ of layer density per pixel at mid-curve (datasheet RMS granularity, Selwyn)
+uniform vec3 uImgW;          // image blur by the dye clouds, 1D weights at |offset| 0, 1, 2 (cloud ⊗ two pixel cells)
 uniform vec3 uCloudW;        // dye cloud blur weights for the centre, edge and corner taps (3x3), unit-variance normalised
 uniform uint uSeed;
 
@@ -35,6 +36,15 @@ float white(ivec2 q, int c) {
     return u01(pcg(k ^ uSeed)) - 0.5;
 }
 
+// Datasheet curve: layer exposure -> layer density.
+vec3 curve(vec3 e) {
+    vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
+    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    return vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
+                textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
+                textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
+}
+
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     ivec2 sz = imageSize(uOut);
@@ -47,16 +57,8 @@ void main() {
     // layer, below). Keep each pixel's luminance and take its colour from the quarter-res blur, like 4:2:0 video
     // but coarser. ponytail: always on; colour edges bleed ~4 px at 12 MP, invisible at print size. If it shows
     // on fine colour detail at low ISO, scale it by ISO (not in the DNG meta yet).
-    // The image also goes through the dye clouds: each developed crystal spreads its dye over a few µm, so the film's
-    // own image is the exposure blurred by the cloud (same 3x3 kernel as the grain, normalised to sum 1). Without it
-    // the statistical mode was sharper and kept the sensor noise crisp; crystal by crystal blurs both (tools/cuna.py).
-    float wSum = uCloudW.x + 4.0 * uCloudW.y + 4.0 * uCloudW.z;
-    vec3 s = (uCloudW.x * texelFetch(uExp, p, 0).rgb
-           + uCloudW.y * (texelFetch(uExp, p + ivec2(-1, 0), 0).rgb + texelFetch(uExp, p + ivec2(1, 0), 0).rgb
-                        + texelFetch(uExp, p + ivec2(0, -1), 0).rgb + texelFetch(uExp, p + ivec2(0, 1), 0).rgb)
-           + uCloudW.z * (texelFetch(uExp, p + ivec2(-1, -1), 0).rgb + texelFetch(uExp, p + ivec2(1, -1), 0).rgb
-                        + texelFetch(uExp, p + ivec2(-1, 1), 0).rgb + texelFetch(uExp, p + ivec2(1, 1), 0).rgb)) / wSum;
     const vec3 Y = vec3(0.2126, 0.7152, 0.0722);
+    float yp = dot(texelFetch(uExp, p, 0).rgb, Y);
     // Pyramid levels are the zero-padded frame (no light outside it): divide by alpha, the share of the blur that
     // fell inside, so local colour and level near the border are the frame's own, not darkened by the outside.
     vec4 b4 = texture(uChroma, (fp / 4.0 + MARGIN) / vec2(textureSize(uChroma, 0)));
@@ -70,8 +72,10 @@ void main() {
     vec3 c1 = b / max(dot(b, Y), 1e-6), c2 = b2 / max(dot(b2, Y), 1e-6);
     float edge = smoothstep(0.06, 0.18, length(c1 - c2) / max(length(c2), 1e-6));
     b = mix(b2 * (dot(b, Y) / max(dot(b2, Y), 1e-6)), b, edge);
-    s = b * (dot(s, Y) / max(dot(b, Y), 1e-6));
-    vec3 e = uLayerM * s;
+    // Colour (b) and halo come from smooth low-res textures: across a few pixels only the luminance changes, so a
+    // neighbour's layer exposure is base·Y(neighbour) + the same halo (used by the dye-cloud blur below).
+    vec3 base = uLayerM * b / max(dot(b, Y), 1e-6);
+    vec3 e = base * yp;
     // Light that crossed the emulsion bounces off the base and re-exposes the bottom (red-sensitive) layer.
     vec3 h = uLayerM * texture(uHalo, (fp / 2.0 + MARGIN) / vec2(textureSize(uHalo, 0))).rgb;
     // Only light spilled in from brighter surroundings: on a flat area the bounce is uniform and the lab's
@@ -92,11 +96,22 @@ void main() {
            + uCloudW.y * (W(-1, 0) + W(1, 0) + W(0, -1) + W(0, 1))
            + uCloudW.z * (W(-1, -1) + W(1, -1) + W(-1, 1) + W(1, 1));
 
-    vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
-    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-    vec3 d = vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
-                  textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
-                  textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
+    // The dye clouds also blur the film's own image: each developed crystal spreads its dye over a few µm, so the
+    // density (after the curve) is averaged over the cloud ⊗ the pixel cells, as crystal.comp does crystal by crystal.
+    // Blurring the exposure before the curve instead sent sensor noise through the concave curve: up to +0.04 D in
+    // high-ISO shadows against the crystals (tools/cuna.py is flat, so it never showed there). 5x5 without the
+    // corners (< 0.2 % of the weight).
+    vec3 haloE = e - base * yp;
+    vec3 d = vec3(0.0);
+    float ws = 0.0;
+    for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
+        if (abs(dx) + abs(dy) == 4) continue;
+        float wi = uImgW[abs(dx)] * uImgW[abs(dy)];
+        vec3 x = texelFetch(uExp, clamp(p + ivec2(dx, dy), ivec2(0), sz - 1), 0).rgb;
+        d += wi * curve(base * dot(x, Y) + haloE);
+        ws += wi;
+    }
+    d /= ws;
     // Poisson crystals developed with probability f (the crystal-by-crystal model, crystal.comp): var ∝ f, so grain
     // keeps growing with density instead of fading in the highlights. Equal to the datasheet calibration at f = 1/2.
     vec3 f = clamp(d / uDMax, 0.0, 1.0);

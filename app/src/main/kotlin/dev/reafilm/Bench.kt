@@ -77,6 +77,7 @@ class Bench(private val ctx: Context) {
         val cw = doubleArrayOf(1.0, exp(-0.5 / (cloudPx * cloudPx)), exp(-1.0 / (cloudPx * cloudPx)))
         val cNorm = 1 / Math.sqrt((cw[0] * cw[0] + 4 * cw[1] * cw[1] + 4 * cw[2] * cw[2]) / 12)
         val cloudW = cw.map { (it * cNorm).toFloat() }
+        val imgW = (0..2).map { gtri(it.toDouble(), cloudUm / umPerPx).toFloat() }   // dye-cloud image blur
 
         val pDemosaic = program("demosaic.comp")
         val pDown = program("down.comp")
@@ -224,6 +225,7 @@ class Bench(private val ctx: Context) {
                 glUniform3f(loc(pFinish, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
                 glUniform1f(loc(pFinish, "uLutMax"), fm.getDouble("lut_max").toFloat())
                 glUniform3f(loc(pFinish, "uCloudW"), cloudW[0], cloudW[1], cloudW[2])
+                glUniform3f(loc(pFinish, "uImgW"), imgW[0], imgW[1], imgW[2])
                 glUniform1ui(loc(pFinish, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
             }
             timed("grano + curva + copia") {
@@ -233,7 +235,6 @@ class Bench(private val ctx: Context) {
             }
             if (crystal) timed("cristal por cristal") {
                 finishUniforms(pLayers)
-                glUniform3f(loc(pLayers, "uCloudW"), 1f, 0f, 0f)   // the crystals' own clouds blur the image
                 image(texLayers, GL_RGBA16F)
                 dispatch(w, h)
                 glUseProgram(pCrystal)
@@ -373,6 +374,17 @@ class Bench(private val ctx: Context) {
     }
 
     companion object {
+        /** (Gaussian σ = s px ⊗ triangle [-1, 1]) at offset k: a dye cloud integrated over its crystal's cell and the
+         *  pixel it lands on, the crystals' image blur in expectation (same as tools/pcrender.py gtri). */
+        fun gtri(k: Double, s: Double): Double {
+            val n = 400
+            var acc = 0.0
+            for (i in 0 until n) {
+                val t = -1 + (i + 0.5) * 2 / n
+                acc += (1 - Math.abs(t)) * exp(-0.5 * ((k - t) / s) * ((k - t) / s))
+            }
+            return acc * 2 / n / (s * Math.sqrt(2 * Math.PI))
+        }
         const val HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
         const val K_CRYSTAL = 0.85 * 0.85   // keep in step with tools/pcrender.py
         const val TILE = 256
