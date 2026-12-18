@@ -50,7 +50,7 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
 2. ~~Probar la pirámide nueva en el teléfono~~ Hecho: halo ~10 ms.
 3. ~~Grano estadístico contra cristal~~ **resuelto (17-12, commits `453f2b9`, `f2585a3` y `128395c`):** las nubes difuminan la densidad después de la curva, el grano tiene su propio filtro con el espectro del cristal, y el revelado va en dos pasadas (`finish.comp` → exposición por capa, `develop.comp` → curva, nubes, grano y copia), así cada vecino usa su propio color y halo. Los 12 recortes de prueba coinciden: media ≤ 0,38 niveles, espectro ±3 %, grano fino ±1 %. El recorte `max(d+n,0)` no influía. **Queda:**
    - ~~Teléfono~~ **verificado (17-12):** shaders compilan, pesos idénticos a la PC, paridad sin grano 0,45 de media (máx. 2,55 en 8×8), modo cristal 72 s y medias iguales a la PC. Además dos atajos sin efecto visible (`bf45f4f` curva una vez por píxel, `485b961` un hash por píxel) dejan el total de GPU en 55 ms (antes de la serie ~47). El APK nuevo ya está instalado. `bench.ps1 -Crystal` corre el modo cristal.
-   - Prueba del triángulo de nuevo: `tools/triangulo.py` y servir `samples/triangulo` en 127.0.0.1.
+   - ~~Prueba del triángulo de nuevo~~ **hecha (17-12): 6 de 12, p≈0,18, ya no se distingue** (antes 9 de 12).
 4. Medir cristal por cristal en el teléfono (por mosaicos, sin que salte el watchdog) e integrarlo como Extra Pro con su aviso de tiempo y batería.
 5. Comparar contra spektrafilm en la PC: neón verde que sale amarillo, árbol amarillo bajo LED.
 6. Exposición de noche: hoy sube casi a nivel de día; la película a mano saldría más oscura.
