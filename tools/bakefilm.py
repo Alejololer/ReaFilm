@@ -161,7 +161,9 @@ def bake(film_name, paper_name, spec=None):
     # Exposure: an 18 % grey under the film's own reference light lands at log E = 0 on the green layer.
     ref = planck(ILLUM[fi["reference_illuminant"]])
     ref = ref / xyz(ref)[1] * xyz(planck(ILLUM["D65"]))[1]     # same brightness as the D65 white
-    grey_ref = sens.T @ (ref * 0.18)
+    # through the matrix, not the exact spectrum: the lab's grey balance must hold in the path the photo takes. RGB
+    # upsampling misses tungsten's blue by up to +0.15 log (500T), which tinted the grey under the film's own light.
+    grey_ref = m @ ((xyz(ref * 0.18) / xyz(planck(ILLUM["D65"]))[1]) @ XYZ_TO_SRGB.T)
     norm = grey_ref[1]
     m = m / norm
     grey_ref = grey_ref / grey_ref[1]
