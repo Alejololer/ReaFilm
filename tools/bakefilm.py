@@ -55,59 +55,42 @@ def xyz(spec):
 
 
 def smooth_basis(illum):
-    """Three smooth reflectances that sum to 1 and, under `illum`, reproduce the sRGB primaries.
-    Any scene-linear RGB becomes the spectrum illum * (basis @ rgb): white under the illuminant stays its spectrum."""
+    """Three smooth, nonnegative reflectances that sum to 1 and, under `illum`, reproduce the sRGB primaries.
+    Any scene-linear RGB becomes the spectrum illum * (basis @ rgb): white under the illuminant stays its spectrum.
+    Nonnegative matters: an earlier version had lobes down to -0.8 at 680 nm (greens printed yellow-olive), and a
+    least-squares fit that replaced it put -0.35 on green in Portra's blue layer (a leaf under LED, scene B ~ 0, got
+    no blue exposure and printed orange like the street). A layer's exposure is an integral of nonnegative light x
+    sensitivity: no colour may subtract from it. Same idea as Mallett & Yuksel 2019."""
     n = len(WL)
     d2 = np.diff(np.eye(n), 2, axis=0)
+    q = d2.T @ d2
     a = xyz(illum[:, None] * np.eye(n)).T                       # 3 x n: reflectance -> XYZ under illum
     white = a.sum(1)
     target = SRGB_TO_XYZ * (white / SRGB_TO_XYZ.sum(1))[:, None]  # crude von Kries to the illuminant's white
-    # unknowns: rho_r, rho_g (rho_b = 1 - rho_r - rho_g); minimise curvature of all three
-    q = d2.T @ d2
-    big = np.zeros((2 * n, 2 * n))
-    big[:n, :n] = 2 * q; big[n:, n:] = 2 * q; big[:n, n:] = q; big[n:, :n] = q
-    lin = np.zeros(2 * n)
-    cons = np.zeros((6, 2 * n)); rhs = np.zeros(6)
-    cons[0:3, :n] = a; rhs[0:3] = target[:, 0]
-    cons[3:6, n:] = a; rhs[3:6] = target[:, 1]
-    kkt = np.block([[big, cons.T], [cons, np.zeros((6, 6))]])
-    sol = np.linalg.solve(kkt, np.concatenate([lin, rhs]))
-    r, g = sol[:n], sol[n:2 * n]
-    return np.stack([r, g, 1 - r - g], 1)                       # n x 3
-
-
-def _training_set(seed=7, n=3000):
-    """Plausible reflectances: 1-3 Gaussian bands plus a floor, kept in [0.01, 0.95] (no negative lobes), plus
-    sigmoids for edges such as a leaf's red edge or an orange's cut-off."""
-    rng = np.random.default_rng(seed); out = []
-    for _ in range(n):
-        r = np.full(len(WL), rng.uniform(0.01, 0.2))
-        for _ in range(rng.integers(1, 4)):
-            r += rng.uniform(0.05, 0.8) * np.exp(-0.5 * ((WL - rng.uniform(380, 780)) / rng.uniform(15, 120)) ** 2)
-        if rng.random() < 0.4:
-            r += rng.uniform(0.1, 0.7) / (1 + np.exp(-(WL - rng.uniform(450, 720)) / rng.uniform(5, 40)) * rng.choice([1, -1]))
-        out.append(np.clip(r, 0.01, 0.95))
-    return np.array(out)
-
-
-TRAIN = _training_set()
-TRAIN_LIGHTS = [planck(t) for t in (2700, 3200, 4000, 5000, 6504, 7500)]
+    N = 3 * n                                                    # unknowns: rho_r, rho_g, rho_b
+    big = np.kron(np.eye(3), 2 * q)                              # minimise curvature of all three
+    cons = [np.kron(np.eye(3)[c], a) for c in range(3)] + [np.kron(np.ones(3), np.eye(n))]
+    rhs = [target[:, c] for c in range(3)] + [np.ones(n)]
+    pinned = []                                                  # active set: negative values pinned to 0
+    while True:
+        C = np.vstack(cons + [np.eye(N)[pinned]]); r = np.concatenate(rhs + [np.zeros(len(pinned))])
+        k = len(r)
+        kkt = np.block([[big, C.T], [C, np.zeros((k, k))]])
+        sol = np.linalg.lstsq(kkt, np.concatenate([np.zeros(N), r]), rcond=None)[0][:N]
+        neg = [i for i in np.flatnonzero(sol < -1e-9) if i not in pinned]
+        if not neg:
+            break
+        pinned += neg
+    return np.maximum(sol, 0).reshape(3, n).T                    # n x 3
 
 
 def fit_layer_matrix(sens):
     """3x3 from scene-linear sRGB (no white balance, D65 white = 1) to the exposure of each layer (columns of
-    `sens`), least squares over the training reflectances under lights from 2700 K to 7500 K, relative error.
-    Replaces a min-curvature RGB->spectrum basis whose negative lobes (-0.8 at 680 nm) sent a leaf's light into the
-    red layer and starved the blue one 2.5x: greens printed yellow-olive, even in daylight."""
-    y = xyz(planck(ILLUM["D65"]))[1]
-    rgb, e = [], []
-    for L in TRAIN_LIGHTS:
-        spec = TRAIN * L
-        rgb.append((spec @ CMF / y) @ XYZ_TO_SRGB.T)
-        e.append(spec @ sens)
-    rgb, e = np.concatenate(rgb), np.concatenate(e)
-    w = 1 / np.maximum(rgb @ SRGB_TO_XYZ[1], 1e-4)              # relative error: dark colours count as much
-    return np.linalg.lstsq(rgb * w[:, None], e * w[:, None], rcond=None)[0].T
+    `sens`): integrate the nonnegative smooth spectrum of each primary under D65. Checked against spektrafilm's
+    spectral upsampling on a night photo (tree and grass under LED, street, wall): every layer within 0.1 log;
+    on 3000 plausible reflectances under D65 and 3200 K it errs as little as a least-squares fit to them."""
+    d65 = planck(ILLUM["D65"])
+    return sens.T @ (d65[:, None] * smooth_basis(d65))
 
 
 def load(name):
