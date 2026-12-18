@@ -72,17 +72,14 @@ class Bench(private val ctx: Context) {
         val grainSigma = (rmsGranularity / 1000 * Math.sqrt(1810.0 / cloudArea) * (10 / 9.3)).toFloat()  // in layer density
         val noiseW = noiseWeights(cloudUm / umPerPx).map { it.toFloat() }   // grain filter
         val imgW = (0..2).map { gtri(it.toDouble(), cloudUm / umPerPx).toFloat() }   // dye-cloud image blur
+        out.appendLine("nubes: σ %.4f px  imgW %s  noiseW %s".format(cloudUm / umPerPx, imgW.joinToString(" ") { "%.5f".format(it) }, noiseW.joinToString(" ") { "%.5f".format(it) }))
 
         val pDemosaic = program("demosaic.comp")
         val pDown = program("down.comp")
         val pUp = program("up.comp")
         val pFinish = program("finish.comp")
-        // Extra Pro: finish.comp up to the halo writes each layer's exposure, then crystal.comp develops the crystals.
-        val pLayers = if (crystal) program("finish.comp") { s ->
-            check(HALO_LINE in s) { "finish.comp: falta la línea del halo" }
-            s.replace(HALO_LINE, "$HALO_LINE\n    imageStore(uOut, p, vec4(e, 1.0)); return;")
-                .replace("layout(rgba8, binding = 0)", "layout(rgba16f, binding = 0)")
-        } else 0
+        // finish.comp writes each layer's exposure; develop.comp (fast) or crystal.comp (Extra Pro) makes the print.
+        val pDevelop = if (crystal) 0 else program("develop.comp")
         val pCrystal = if (crystal) program("crystal.comp") else 0
 
         val layerM = FloatArray(9) { fm.getJSONArray("layer_matrix").getDouble(it).toFloat() }
@@ -119,7 +116,7 @@ class Bench(private val ctx: Context) {
         val pyr = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val acc = sizes.map { (a, b) -> tex(a, b, GL_RGBA16F, linear = true) }
         val texOut = tex(w, h, GL_RGBA8, linear = false)
-        val texLayers = if (crystal) tex(w, h, GL_RGBA16F, linear = false) else 0
+        val texLayers = tex(w, h, GL_RGBA16F, linear = false)
         // Lens shading gain map, one channel per CFA position; 1x1 of ones when the photo has none.
         val sh = meta.optJSONObject("shading")
         val shW = sh?.getInt("w") ?: 1
@@ -198,7 +195,7 @@ class Bench(private val ctx: Context) {
                     dispatch(sizes[i].first, sizes[i].second)
                 }
             }
-            fun finishUniforms(pFinish: Int) {
+            timed("capas (color + halo)") {
                 glUseProgram(pFinish)
                 sampler(pFinish, "uExp", 0, texExp)
                 sampler(pFinish, "uHalo", 1, acc[0])
@@ -208,37 +205,31 @@ class Bench(private val ctx: Context) {
                 glUniform3fv(loc(pFinish, "uHaloTint"), 1, v3("halo_tint"), 0)
                 glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
                 glUniform1f(loc(pFinish, "uHaloStrength"), halo)
-                glUniform1f(loc(pFinish, "uGrain"), grain)
-                glUniform1f(loc(pFinish, "uGrainSigma"), grainSigma)
-                sampler(pFinish, "uCurves", 2, texCurves)
-                glActiveTexture(GL_TEXTURE3)
-                glBindTexture(GL_TEXTURE_3D, texPrint)
-                glUniform1i(loc(pFinish, "uPrint"), 3)
                 glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
-                glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
-                glUniform3f(loc(pFinish, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
-                glUniform1f(loc(pFinish, "uLutMax"), fm.getDouble("lut_max").toFloat())
-                glUniform3f(loc(pFinish, "uNoiseW"), noiseW[0], noiseW[1], noiseW[2])
-                glUniform3f(loc(pFinish, "uImgW"), imgW[0], imgW[1], imgW[2])
-                glUniform1ui(loc(pFinish, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
-            }
-            timed("grano + curva + copia") {
-                finishUniforms(pFinish)
-                image(texOut, GL_RGBA8)
-                dispatch(w, h)
-            }
-            if (crystal) timed("cristal por cristal") {
-                finishUniforms(pLayers)
                 image(texLayers, GL_RGBA16F)
                 dispatch(w, h)
-                glUseProgram(pCrystal)
-                sampler(pCrystal, "uE", 0, texLayers)
-                sampler(pCrystal, "uCurves", 2, texCurves)
+            }
+            fun filmUniforms(pr: Int) {   // shared by develop.comp and crystal.comp
+                glUseProgram(pr)
+                sampler(pr, "uE", 0, texLayers)
+                sampler(pr, "uCurves", 2, texCurves)
                 glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, texPrint)
-                glUniform1i(loc(pCrystal, "uPrint"), 3)
-                glUniform2f(loc(pCrystal, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
-                glUniform3f(loc(pCrystal, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
-                glUniform1f(loc(pCrystal, "uLutMax"), fm.getDouble("lut_max").toFloat())
+                glUniform1i(loc(pr, "uPrint"), 3)
+                glUniform2f(loc(pr, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
+                glUniform3f(loc(pr, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
+                glUniform1f(loc(pr, "uLutMax"), fm.getDouble("lut_max").toFloat())
+            }
+            if (!crystal) timed("grano + curva + copia") {
+                filmUniforms(pDevelop)
+                glUniform1f(loc(pDevelop, "uGrain"), grain)
+                glUniform1f(loc(pDevelop, "uGrainSigma"), grainSigma)
+                glUniform3f(loc(pDevelop, "uNoiseW"), noiseW[0], noiseW[1], noiseW[2])
+                glUniform3f(loc(pDevelop, "uImgW"), imgW[0], imgW[1], imgW[2])
+                glUniform1ui(loc(pDevelop, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
+                image(texOut, GL_RGBA8)
+                dispatch(w, h)
+            } else timed("cristal por cristal") {
+                filmUniforms(pCrystal)
                 // Poisson crystals developed with probability f: matched to the datasheet at f = 1/2 (as pcrender.py)
                 val s48 = rmsGranularity / 1000
                 val lam = FloatArray(3) { (0.5 * dMax.getDouble(it).let { d -> d * d } / (s48 * s48 * 1810) * umPerPx * umPerPx * K_CRYSTAL).toFloat() }
@@ -393,7 +384,6 @@ class Bench(private val ctx: Context) {
             val k = Math.pow(12 / v, 0.25)
             return DoubleArray(3) { w[it] * k }
         }
-        const val HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
         const val K_CRYSTAL = 0.85 * 0.85   // keep in step with tools/pcrender.py
         const val TILE = 256
         const val MARGIN = 4

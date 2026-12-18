@@ -26,7 +26,6 @@ PAD = 768   # exact halo: kernel support (level 7 = 128 px, weight ~2 %), well i
 #   cristal  statistical grain -> crystal by crystal (crystal.comp), on the layer exposure finish.comp computes
 EXACT = ("fp32", "halo", "cristal")
 FIN_STORE = "imageStore(uOut, p, vec4(textureLod(uPrint, w, 0.0).rgb, 1.0));"
-HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
 OUT8 = "layout(rgba8, binding = 0)"
 # Measured calibration to the datasheet RMS at D = 1 (tools/cuna.py): the 48 µm aperture also cuts through dye
 # clouds at its edge, so the point-crystal formula gives ~15 % less granularity than it aims for.
@@ -99,11 +98,11 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     img_w = [gtri(k, cloud_um / um_per_px) for k in range(3)]
     noise_w = noise_weights(cloud_um / um_per_px)
 
-    def src(k, layers=False):
+    def src(k):
         s = (shaders or {}).get(k) or (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
         if "fp32" in exact:
             s = s.replace("rgba16f", "rgba32f")
-        if (density or layers) and OUT8 in s:   # only the passes that write the final image
+        if density and OUT8 in s:   # only the passes that write the final image
             s = s.replace(OUT8, "layout(rgba32f, binding = 0)")
         if density and FIN_STORE in s:
             s = s.replace(FIN_STORE, "imageStore(uOut, p, vec4(d, 1.0));")
@@ -111,13 +110,9 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             hs = "(fp / 2.0 + MARGIN) / vec2(textureSize(uHalo, 0))"
             assert s.count(hs) == 1
             s = s.replace(hs, "fp / vec2(textureSize(uHalo, 0))")
-        if layers:   # finish.comp up to the halo, then stop: the layer exposure the crystals sample
-            assert s.count(HALO_LINE) == 1
-            s = s.replace(HALO_LINE, HALO_LINE + "\n    imageStore(uOut, p, vec4(e, 1.0)); return;")
         return HEADER + s
-    prog = {k: ctx.compute_shader(src(k)) for k in ("demosaic", "down", "up", "finish")}
+    prog = {k: ctx.compute_shader(src(k)) for k in ("demosaic", "down", "up", "finish", "develop")}
     if "cristal" in exact:
-        prog["layers"] = ctx.compute_shader(src("finish", layers=True))
         prog["crystal"] = ctx.compute_shader(src("crystal"))
         s48 = fm["rms_granularity"] / 1000   # σ(D) through the 48 µm datasheet aperture (area 1810 µm²)
         # Poisson crystals, developed with probability f: var(D over A) = d_max² f / (λ A). Matched to the
@@ -148,7 +143,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     pyr = [tex(s, 4, fdt) for s in sizes]
     acc = [tex(s, 4, fdt) for s in sizes]
     tex_halo = acc[0]
-    tex_layers = tex((w, h), 4, "f4") if "cristal" in exact else None
+    tex_layers = tex((w, h), 4, fdt, linear=False)   # exposure of each layer (finish.comp)
     tex_out = tex((w, h), 4, "f4" if density else "f1", linear=False)
     sh = meta.get("shading")
     if sh:
@@ -215,20 +210,27 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                 acc[i].bind_to_image(0, read=False, write=True)
                 dispatch(p, sizes[i])
 
-        def finish_uniforms(p):
+        def finish():   # layer exposure per pixel
+            p = prog["finish"]
             sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, tex_halo)
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
             setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
-            setu(p, "uHaloStrength", float(halo)); setu(p, "uGrain", float(grain)); setu(p, "uGrainSigma", grain_sigma)
-            sampler(p, "uCurves", 2, tex_curves)
+            setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
+            tex_layers.bind_to_image(0, read=False, write=True)
+            dispatch(p, (w, h))
+
+        def film_uniforms(p):   # shared by develop.comp and crystal.comp
+            sampler(p, "uE", 0, tex_layers); sampler(p, "uCurves", 2, tex_curves)
             tex_print.use(location=3); setu(p, "uPrint", 3)
-            setu(p, "uLayerM", mat3(fm["layer_matrix"]))
             setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
-            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uNoiseW", tuple(noise_w)); setu(p, "uImgW", tuple(img_w))
+            setu(p, "uLutMax", float(fm["lut_max"]))
+
+        def develop():
+            p = prog["develop"]
+            film_uniforms(p)
+            setu(p, "uGrain", float(grain)); setu(p, "uGrainSigma", grain_sigma)
+            setu(p, "uNoiseW", tuple(noise_w)); setu(p, "uImgW", tuple(img_w))
             setu(p, "uSeed", ((seed_run + run + 1) * -1640531535) & 0xFFFFFFFF)   # same seeds as Bench.kt
-        def finish():
-            p = prog["finish"]
-            finish_uniforms(p)
             tex_out.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
 
@@ -256,18 +258,14 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                                      s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(3)]
                 tex_halo = tex((w, h), 4, "f4", np.stack(out + [np.ones((h, w))], -1).astype(np.float32).tobytes())
             timed("halo exacto (FFT, CPU)", exact_halo)
-        timed("grano + curva + copia", finish)
-        if "cristal" in exact:
+        timed("capas (color + halo)", finish)
+        if "cristal" not in exact:
+            timed("grano + curva + copia", develop)
+        else:
             def crystal():
-                p = prog["layers"]   # same uniforms as finish
-                finish_uniforms(p)
-                tex_layers.bind_to_image(0, read=False, write=True)
-                dispatch(p, (w, h))
                 p = prog["crystal"]
-                sampler(p, "uE", 0, tex_layers); sampler(p, "uCurves", 2, tex_curves)
-                tex_print.use(location=3); setu(p, "uPrint", 3)
-                setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
-                setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uLambda", tuple(lam_px))
+                film_uniforms(p)
+                setu(p, "uLambda", tuple(lam_px))
                 setu(p, "uCloud", cloud_um / um_per_px)
                 setu(p, "uSeed", ((seed_run + run + 1) * -1640531535 + 12345) & 0xFFFFFFFF)
                 tex_out.bind_to_image(0, read=False, write=True)
@@ -287,8 +285,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             hh, hw, 4)[..., :3].astype(np.float32)
         if tex_halo is acc[0]:   # the pyramid's level keeps a margin outside the frame
             debug["halo"] = debug["halo"][MARGIN:-MARGIN, MARGIN:-MARGIN]
-        if tex_layers is not None:   # layer exposure the crystals sampled
-            debug["layers"] = np.frombuffer(tex_layers.read(), np.float32).reshape(h, w, 4)[..., :3].copy()
+        debug["layers"] = np.frombuffer(tex_layers.read(), fl).reshape(h, w, 4)[..., :3].astype(np.float32)
     img = np.frombuffer(tex_out.read(), np.float32 if density else np.uint8).reshape(h, w, 4)[..., :3]
     if crop:
         x0, y0, cw_, ch_ = crop

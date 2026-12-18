@@ -1,4 +1,5 @@
-// Halation + negative (datasheet curves) + grain + print (3D LUT). One pass at full resolution.
+// Exposure of each film layer per pixel: chroma cleanup, layer sensitivities and halation. Full resolution, rgba16f.
+// develop.comp (fast) or crystal.comp (Extra Pro) turn it into the print.
 // Film data baked by tools/bakefilm.py from spektrafilm profiles (A. Volpato, CC BY-SA 4.0).
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -6,44 +7,12 @@ uniform highp sampler2D uExp;     // scene-linear RGB, full res
 uniform highp sampler2D uHalo;    // pyramid sum, half res
 uniform highp sampler2D uChroma;  // scene blurred to quarter res (pyramid level 2): colour without sensor noise
 uniform highp sampler2D uChroma2; // 1/16 res (level 4): flat areas, where the 1/4 res colour still shows noise blotches
-uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density (r, g, b = cyan, magenta, yellow layers)
-uniform highp sampler3D uPrint;   // negative layer densities -> display sRGB
-layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
 uniform mat3 uLayerM;        // scene RGB -> exposure of each layer (film spectral sensitivities)
-uniform vec2 uLogE;          // range of the curve texture: min, max
-uniform vec3 uDMax;          // top of each layer's curve
-uniform float uLutMax;       // density at the far edge of the print LUT
 uniform vec3 uHaloTint;      // how the light bounced off the base re-exposes each layer (red first)
 uniform vec3 uHaloSrc;       // which layer's light reaches the base (red: it gets through deepest)
 uniform float uHaloStrength; // 0 none, 1 real film, 2 exaggerated
-uniform float uGrain;        // grain multiplier (user control, 1 = the real film)
-uniform float uGrainSigma;   // σ of layer density per pixel at mid-curve (datasheet RMS granularity, Selwyn)
-uniform vec3 uImgW;          // image blur by the dye clouds, 1D weights at |offset| 0, 1, 2 (cloud ⊗ two pixel cells)
-uniform vec3 uNoiseW;        // grain filter, 1D weights at |offset| 0, 1, 2, scaled so the 5x5 noise has variance 1
-uniform uint uSeed;
-
-uint pcg(uint v) {
-    uint s = v * 747796405u + 2891336453u;
-    uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
-    return (w >> 22u) ^ w;
-}
-float u01(uint h) { return (float(h >> 8u) + 0.5) / 16777216.0; }
-
-// White noise per (pixel, layer), fixed in space so neighbours agree: uniform, variance 1/12.
-float white(ivec2 q, int c) {
-    uint k = (uint(q.y) * 65537u + uint(q.x)) * 3u + uint(c);
-    return u01(pcg(k ^ uSeed)) - 0.5;
-}
-
-// Datasheet curve: layer exposure -> layer density.
-vec3 curve(vec3 e) {
-    vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
-    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-    return vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
-                textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
-                textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
-}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -72,10 +41,7 @@ void main() {
     vec3 c1 = b / max(dot(b, Y), 1e-6), c2 = b2 / max(dot(b2, Y), 1e-6);
     float edge = smoothstep(0.06, 0.18, length(c1 - c2) / max(length(c2), 1e-6));
     b = mix(b2 * (dot(b, Y) / max(dot(b2, Y), 1e-6)), b, edge);
-    // Colour (b) and halo come from smooth low-res textures: across a few pixels only the luminance changes, so a
-    // neighbour's layer exposure is base·Y(neighbour) + the same halo (used by the dye-cloud blur below).
-    vec3 base = uLayerM * b / max(dot(b, Y), 1e-6);
-    vec3 e = base * yp;
+    vec3 e = uLayerM * b * (yp / max(dot(b, Y), 1e-6));
     // Light that crossed the emulsion bounces off the base and re-exposes the bottom (red-sensitive) layer.
     vec3 h = uLayerM * texture(uHalo, (fp / 2.0 + MARGIN) / vec2(textureSize(uHalo, 0))).rgb;
     // Only light spilled in from brighter surroundings: on a flat area the bounce is uniform and the lab's
@@ -88,28 +54,5 @@ void main() {
     vec3 l = uLayerM * b;
     e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);
 
-    vec3 haloE = e - base * yp;
-    // Grain: each dye layer develops independently and its clouds spread each grain over a few µm. The noise is white
-    // noise through the square root (in frequency) of the crystals' own correlation, cloud ⊗ cell ⊗ cloud ⊗ cell, so
-    // it has the crystal-by-crystal spectrum at every frequency (a 3x3 Gaussian left 25 % less power near Nyquist).
-    vec3 d = vec3(0.0), n = vec3(0.0);
-    float ws = 0.0;
-    for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
-        if (abs(dx) + abs(dy) == 4) continue;
-        float wi = uImgW[abs(dx)] * uImgW[abs(dy)];
-        vec3 x = texelFetch(uExp, clamp(p + ivec2(dx, dy), ivec2(0), sz - 1), 0).rgb;
-        d += wi * curve(base * dot(x, Y) + haloE);
-        ws += wi;
-        ivec2 r = p + ivec2(dx, dy);
-        n += uNoiseW[abs(dx)] * uNoiseW[abs(dy)] * vec3(white(r, 0), white(r, 1), white(r, 2));
-    }
-    d /= ws;
-    // Poisson crystals developed with probability f (the crystal-by-crystal model, crystal.comp): var ∝ f, so grain
-    // keeps growing with density instead of fading in the highlights. Equal to the datasheet calibration at f = 1/2.
-    vec3 f = clamp(d / uDMax, 0.0, 1.0);
-    d = max(d + uGrain * uGrainSigma * sqrt(2.0 * f) * n, 0.0);
-
-    float lutN = float(textureSize(uPrint, 0).x);
-    vec3 w = (clamp(d / uLutMax, 0.0, 1.0) * (lutN - 1.0) + 0.5) / lutN;
-    imageStore(uOut, p, vec4(textureLod(uPrint, w, 0.0).rgb, 1.0));
+    imageStore(uOut, p, vec4(e, 1.0));
 }
