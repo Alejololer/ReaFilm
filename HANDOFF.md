@@ -48,7 +48,10 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
 
 1. ~~Zona de 36 niveles del halo en 202450~~ **Resuelto (17-12):** era el borde del cuadro. Fuera del cuadro ahora no hay luz y la pirámide guarda márgenes. Atajo contra exacto ≤ 2,2 niveles (bloques 8×8) en las 4 fotos; teléfono contra PC 0,24 de media.
 2. ~~Probar la pirámide nueva en el teléfono~~ Hecho: halo ~10 ms.
-3. Grano estadístico contra cristal: averiguar por qué la media difiere 1–3 niveles y el grano fino 3–11 %. Las sospechas son Jensen (curva aplicada después de desenfocar) y el recorte `max(d+n,0)`. Luego, prueba del triángulo de nuevo (`tools/triangulo.py`).
+3. ~~Grano estadístico contra cristal~~ **resuelto (17-12, commits `453f2b9` y `f2585a3`):** el difuminado de las nubes va después de la curva (la media pasó de hasta −5,2 a ≤ 0,37 niveles) y el grano tiene su propio filtro con el espectro del cristal (banda fina 1,25 → 1,0). El recorte `max(d+n,0)` no influía. 11 de 12 recortes coinciden a ±3 %. **Queda:**
+   - Medir en el teléfono los ms y la paridad con la PC (no estaba conectado): `.\tools\bench.ps1 -Name foto_20261216_202450 -Film vision500t -Grain 0`.
+   - Recorte de follaje bajo la farola de 202450: la capa azul tiene 9 % más detalle fino que el cristal, porque el estadístico usa el color del píxel central para los 21 vecinos y bajo sodio el azul es muy sensible. Arreglo posible: leer el color 1/4 por vecino (más costo en el teléfono).
+   - Repetir la prueba del triángulo (`tools/triangulo.py`).
 4. Medir cristal por cristal en el teléfono (por mosaicos, sin que salte el watchdog) e integrarlo como Extra Pro con su aviso de tiempo y batería.
 5. Comparar contra spektrafilm en la PC: neón verde que sale amarillo, árbol amarillo bajo LED.
 6. Exposición de noche: hoy sube casi a nivel de día; la película a mano saldría más oscura.
