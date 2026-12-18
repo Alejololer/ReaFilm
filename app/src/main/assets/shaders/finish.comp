@@ -20,7 +20,7 @@ uniform float uHaloStrength; // 0 none, 1 real film, 2 exaggerated
 uniform float uGrain;        // grain multiplier (user control, 1 = the real film)
 uniform float uGrainSigma;   // σ of layer density per pixel at mid-curve (datasheet RMS granularity, Selwyn)
 uniform vec3 uImgW;          // image blur by the dye clouds, 1D weights at |offset| 0, 1, 2 (cloud ⊗ two pixel cells)
-uniform vec3 uCloudW;        // dye cloud blur weights for the centre, edge and corner taps (3x3), unit-variance normalised
+uniform vec3 uNoiseW;        // grain filter, 1D weights at |offset| 0, 1, 2, scaled so the 5x5 noise has variance 1
 uniform uint uSeed;
 
 uint pcg(uint v) {
@@ -88,21 +88,11 @@ void main() {
     vec3 l = uLayerM * b;
     e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);
 
-    // Grain: each dye layer develops independently; its dye clouds spread each grain over a few µm, so the
-    // noise is white noise blurred by a Gaussian of the cloud size, renormalised to unit variance.
-    // ponytail: fixed 3x3, right for clouds up to σ ≈ 1 px (12 MP on 35 mm); a separable pass if sensors get denser
-    #define W(dx, dy) vec3(white(p + ivec2(dx, dy), 0), white(p + ivec2(dx, dy), 1), white(p + ivec2(dx, dy), 2))
-    vec3 n = uCloudW.x * W(0, 0)
-           + uCloudW.y * (W(-1, 0) + W(1, 0) + W(0, -1) + W(0, 1))
-           + uCloudW.z * (W(-1, -1) + W(1, -1) + W(-1, 1) + W(1, 1));
-
-    // The dye clouds also blur the film's own image: each developed crystal spreads its dye over a few µm, so the
-    // density (after the curve) is averaged over the cloud ⊗ the pixel cells, as crystal.comp does crystal by crystal.
-    // Blurring the exposure before the curve instead sent sensor noise through the concave curve: up to +0.04 D in
-    // high-ISO shadows against the crystals (tools/cuna.py is flat, so it never showed there). 5x5 without the
-    // corners (< 0.2 % of the weight).
     vec3 haloE = e - base * yp;
-    vec3 d = vec3(0.0);
+    // Grain: each dye layer develops independently and its clouds spread each grain over a few µm. The noise is white
+    // noise through the square root (in frequency) of the crystals' own correlation, cloud ⊗ cell ⊗ cloud ⊗ cell, so
+    // it has the crystal-by-crystal spectrum at every frequency (a 3x3 Gaussian left 25 % less power near Nyquist).
+    vec3 d = vec3(0.0), n = vec3(0.0);
     float ws = 0.0;
     for (int dy = -2; dy <= 2; dy++) for (int dx = -2; dx <= 2; dx++) {
         if (abs(dx) + abs(dy) == 4) continue;
@@ -110,6 +100,8 @@ void main() {
         vec3 x = texelFetch(uExp, clamp(p + ivec2(dx, dy), ivec2(0), sz - 1), 0).rgb;
         d += wi * curve(base * dot(x, Y) + haloE);
         ws += wi;
+        ivec2 r = p + ivec2(dx, dy);
+        n += uNoiseW[abs(dx)] * uNoiseW[abs(dy)] * vec3(white(r, 0), white(r, 1), white(r, 2));
     }
     d /= ws;
     // Poisson crystals developed with probability f (the crystal-by-crystal model, crystal.comp): var ∝ f, so grain

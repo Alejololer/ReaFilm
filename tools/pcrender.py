@@ -59,6 +59,18 @@ def gtri(k, s):
                for t in (-1 + (i + 0.5) * 2 / n for i in range(n))) * 2 / n / (s * math.sqrt(2 * math.pi))
 
 
+def noise_weights(s):
+    """Grain filter, 1D taps at |offset| 0, 1, 2: the zero-phase square root of the crystals' noise correlation.
+    Two clouds each integrated over cell and pixel correlate as gtri at σ√2; its spectrum's square root is the filter.
+    Scaled so white noise of variance 1/12 through the 5x5 (no corners) comes out with variance 1."""
+    R = [gtri(k, s * math.sqrt(2)) for k in range(7)]
+    N = 64
+    sq = [math.sqrt(max(R[0] + 2 * sum(R[k] * math.cos(2 * math.pi * m * k / N) for k in range(1, 7)), 0)) for m in range(N)]
+    w = [sum(sq[m] * math.cos(2 * math.pi * m * j / N) for m in range(N)) / N for j in range(3)]
+    v = sum((w[abs(i)] * w[abs(j)]) ** 2 for i in range(-2, 3) for j in range(-2, 3) if abs(i) + abs(j) < 4)
+    return [x * (12 / v) ** 0.25 for x in w]
+
+
 def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
            debug=None, shaders=None):
     """shaders: {name: GLSL body} to try a variant of a pass without touching the app's shaders."""
@@ -84,13 +96,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     cloud_um = fm["cloud_um"]
     cloud_area = max(um_per_px ** 2, 4 * math.pi * cloud_um ** 2)
     grain_sigma = fm["rms_granularity"] / 1000 * math.sqrt(1810.0 / cloud_area) * K_STAT
-    # A cloud straddling pixel edges correlates neighbours beyond its own σ: + the variance of the pixel box (1/12)
-    # on each side (1/6). With it the statistical grain has the crystal grain's noise spectrum (tools/cuna.py).
-    cloud_px = math.sqrt(cloud_um ** 2 / um_per_px ** 2 + 1 / 6)
-    cw = [1.0, math.exp(-0.5 / cloud_px ** 2), math.exp(-1.0 / cloud_px ** 2)]
-    cnorm = 1 / math.sqrt((cw[0] ** 2 + 4 * cw[1] ** 2 + 4 * cw[2] ** 2) / 12)
-    cloud_w = [c * cnorm for c in cw]
     img_w = [gtri(k, cloud_um / um_per_px) for k in range(3)]
+    noise_w = noise_weights(cloud_um / um_per_px)
 
     def src(k, layers=False):
         s = (shaders or {}).get(k) or (ASSETS / "shaders" / f"{k}.comp").read_text(encoding="utf-8")
@@ -217,7 +224,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             tex_print.use(location=3); setu(p, "uPrint", 3)
             setu(p, "uLayerM", mat3(fm["layer_matrix"]))
             setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
-            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uCloudW", tuple(cloud_w)); setu(p, "uImgW", tuple(img_w))
+            setu(p, "uLutMax", float(fm["lut_max"])); setu(p, "uNoiseW", tuple(noise_w)); setu(p, "uImgW", tuple(img_w))
             setu(p, "uSeed", ((seed_run + run + 1) * -1640531535) & 0xFFFFFFFF)   # same seeds as Bench.kt
         def finish():
             p = prog["finish"]

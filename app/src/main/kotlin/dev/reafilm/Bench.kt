@@ -70,13 +70,7 @@ class Bench(private val ctx: Context) {
         val cloudArea = maxOf(umPerPx * umPerPx, 4 * Math.PI * cloudUm * cloudUm)
         // × K_STAT: measured calibration to the datasheet at D = 1 (tools/cuna.py), keep in step with pcrender.py
         val grainSigma = (rmsGranularity / 1000 * Math.sqrt(1810.0 / cloudArea) * (10 / 9.3)).toFloat()  // in layer density
-        // A cloud straddling pixel edges correlates neighbours beyond its own σ: + the pixel box variance (1/12) per
-        // side. With it the statistical grain has the crystal-by-crystal grain's noise spectrum (tools/cuna.py).
-        val cloudPx = Math.sqrt(cloudUm * cloudUm / (umPerPx * umPerPx) + 1.0 / 6)
-        // 3x3 Gaussian weights (centre, edge, corner), scaled so the blurred uniform noise (var 1/12) has variance 1
-        val cw = doubleArrayOf(1.0, exp(-0.5 / (cloudPx * cloudPx)), exp(-1.0 / (cloudPx * cloudPx)))
-        val cNorm = 1 / Math.sqrt((cw[0] * cw[0] + 4 * cw[1] * cw[1] + 4 * cw[2] * cw[2]) / 12)
-        val cloudW = cw.map { (it * cNorm).toFloat() }
+        val noiseW = noiseWeights(cloudUm / umPerPx).map { it.toFloat() }   // grain filter
         val imgW = (0..2).map { gtri(it.toDouble(), cloudUm / umPerPx).toFloat() }   // dye-cloud image blur
 
         val pDemosaic = program("demosaic.comp")
@@ -224,7 +218,7 @@ class Bench(private val ctx: Context) {
                 glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
                 glUniform3f(loc(pFinish, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
                 glUniform1f(loc(pFinish, "uLutMax"), fm.getDouble("lut_max").toFloat())
-                glUniform3f(loc(pFinish, "uCloudW"), cloudW[0], cloudW[1], cloudW[2])
+                glUniform3f(loc(pFinish, "uNoiseW"), noiseW[0], noiseW[1], noiseW[2])
                 glUniform3f(loc(pFinish, "uImgW"), imgW[0], imgW[1], imgW[2])
                 glUniform1ui(loc(pFinish, "uSeed"), (run + 1) * -1640531535)  // golden-ratio hash spreads the seeds
             }
@@ -384,6 +378,20 @@ class Bench(private val ctx: Context) {
                 acc += (1 - Math.abs(t)) * exp(-0.5 * ((k - t) / s) * ((k - t) / s))
             }
             return acc * 2 / n / (s * Math.sqrt(2 * Math.PI))
+        }
+        /** Grain filter taps at |offset| 0, 1, 2: zero-phase square root of the crystals' noise correlation (gtri at
+         *  σ√2), scaled so uniform noise (var 1/12) through the 5x5 without corners has variance 1. = pcrender. */
+        fun noiseWeights(s: Double): DoubleArray {
+            val r = DoubleArray(7) { gtri(it.toDouble(), s * Math.sqrt(2.0)) }
+            val n = 64
+            val sq = DoubleArray(n) { m ->
+                Math.sqrt(maxOf(r[0] + 2 * (1..6).sumOf { k -> r[k] * Math.cos(2 * Math.PI * m * k / n) }, 0.0))
+            }
+            val w = DoubleArray(3) { j -> (0 until n).sumOf { m -> sq[m] * Math.cos(2 * Math.PI * m * j / n) } / n }
+            var v = 0.0
+            for (i in -2..2) for (j in -2..2) if (Math.abs(i) + Math.abs(j) < 4) v += (w[Math.abs(i)] * w[Math.abs(j)]).let { it * it }
+            val k = Math.pow(12 / v, 0.25)
+            return DoubleArray(3) { w[it] * k }
         }
         const val HALO_LINE = "e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);"
         const val K_CRYSTAL = 0.85 * 0.85   // keep in step with tools/pcrender.py
