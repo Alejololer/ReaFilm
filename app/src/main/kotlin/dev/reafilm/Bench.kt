@@ -219,7 +219,7 @@ class Bench(private val ctx: Context) {
                 glUniform3f(loc(pr, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
                 glUniform1f(loc(pr, "uLutMax"), fm.getDouble("lut_max").toFloat())
             }
-            if (!crystal) timed("grano + curva + copia") {
+            if (!crystal) timed("nubes + grano + copia") {
                 filmUniforms(pDevelop)
                 glUniform1f(loc(pDevelop, "uGrain"), grain)
                 glUniform1f(loc(pDevelop, "uGrainSigma"), grainSigma)

@@ -261,7 +261,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             timed("halo exacto (FFT, CPU)", exact_halo)
         timed("capas (color + halo + curva)", finish)
         if "cristal" not in exact:
-            timed("grano + curva + copia", develop)
+            timed("nubes + grano + copia", develop)
         else:
             def crystal():
                 p = prog["crystal"]

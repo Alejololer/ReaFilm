@@ -20,12 +20,12 @@ uint pcg(uint v) {
     uint w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
     return (w >> 22u) ^ w;
 }
-float u01(uint h) { return (float(h >> 8u) + 0.5) / 16777216.0; }
-
-// White noise per (pixel, layer), fixed in space so neighbours agree: uniform, variance 1/12.
-float white(ivec2 q, int c) {
-    uint k = (uint(q.y) * 65537u + uint(q.x)) * 3u + uint(c);
-    return u01(pcg(k ^ uSeed)) - 0.5;
+// White noise per pixel, one value per layer, fixed in space so neighbours agree: uniform, variance 1/12.
+// One hash per pixel split into three 10-bit values (1024 steps, far finer than the grain): 21 hashes per pixel
+// instead of 63. ponytail: 10-bit uniforms; the 21-tap sum is smooth Gaussian-like noise either way.
+vec3 white(ivec2 q) {
+    uint h = pcg((uint(q.y) * 65537u + uint(q.x)) ^ uSeed);
+    return (vec3(uvec3(h, h >> 10u, h >> 20u) & 1023u) + 0.5) / 1024.0 - 0.5;
 }
 
 void main() {
@@ -50,7 +50,7 @@ void main() {
         d += wi * texelFetch(uE, clamp(p + ivec2(dx, dy), ivec2(0), sz - 1), 0).rgb;
         ws += wi;
         ivec2 r = p + ivec2(dx, dy);
-        n += uNoiseW[abs(dx)] * uNoiseW[abs(dy)] * vec3(white(r, 0), white(r, 1), white(r, 2));
+        n += uNoiseW[abs(dx)] * uNoiseW[abs(dy)] * white(r);
     }
     d /= ws;
     // Poisson crystals developed with probability f (the crystal-by-crystal model, crystal.comp): var ∝ f, so grain
