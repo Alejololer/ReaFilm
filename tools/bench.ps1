@@ -1,7 +1,8 @@
 # Build, install, push a sample, run the GPU benchmark on the phone and pull the result.
 #   .\tools\bench.ps1                 # synthetic night scene
 #   .\tools\bench.ps1 -Name foto1     # samples\foto1.u16 + .json (from tools\dng2bayer.py)
-param([string]$Name = "synthetic", [int]$Runs = 6, [double]$Halo = 1.0, [double]$Grain = 1.0, [string]$Film = "portra400", [string]$Out = "", [switch]$NoBuild, [switch]$NoShort)
+#   .\tools\bench.ps1 -Name foto1 -Crystal -Runs 1   # Extra Pro, cristal por cristal (~1 min por pasada)
+param([string]$Name = "synthetic", [int]$Runs = 6, [double]$Halo = 1.0, [double]$Grain = 1.0, [string]$Film = "portra400", [string]$Out = "", [switch]$NoBuild, [switch]$NoShort, [switch]$Crystal)
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
@@ -19,10 +20,10 @@ if (-not $NoShort -and (Test-Path "$root\samples\$Name.short.u16")) { & $adb pus
 & $adb shell rm -f "$dev/$Name.report.txt"
 & $adb shell am force-stop dev.reafilm
 & $adb logcat -c
-& $adb shell am start -n dev.reafilm/.MainActivity --es input $Name --ei runs $Runs --ef halo $Halo --ef grain $Grain --es film $Film | Out-Null
+& $adb shell am start -n dev.reafilm/.MainActivity --es input $Name --ei runs $Runs --ef halo $Halo --ef grain $Grain --es film $Film --ez crystal $(if ($Crystal) { "true" } else { "false" }) | Out-Null
 
 # Wait for the report (or a crash) instead of a fixed sleep.
-for ($i = 0; $i -lt 120; $i++) {
+for ($i = 0; $i -lt $(if ($Crystal) { 240 * $Runs } else { 120 }); $i++) {
     Start-Sleep -Milliseconds 500
     $ok = & $adb shell "test -f $dev/$Name.report.txt && echo y"
     if ($ok -eq "y") { break }
