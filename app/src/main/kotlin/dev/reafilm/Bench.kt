@@ -21,8 +21,22 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
 import kotlin.math.ln
+import kotlin.math.pow
 
 /** Runs the film pipeline on the GPU over `<name>.u16` + `<name>.json` and times each pass. */
+/** What the user chose for one photo: film + the 5 controls, all at "like the real film" by default.
+ *  Same keys as tools/pcrender.py --receta: the PC link sends exactly this. */
+data class Recipe(val film: String = "portra400", val ev: Float = 0f, val color: Float = 0f,
+                  val halo: Float = 1f, val haloSize: Float = 1f, val grain: Float = 1f) {
+    fun toJson() = JSONObject().put("film", film).put("ev", ev.toDouble()).put("color", color.toDouble())
+        .put("halo", halo.toDouble()).put("halo_size", haloSize.toDouble()).put("grain", grain.toDouble())
+    companion object {
+        fun fromJson(o: JSONObject) = Recipe(o.optString("film", "portra400"), o.optDouble("ev", 0.0).toFloat(),
+            o.optDouble("color", 0.0).toFloat(), o.optDouble("halo", 1.0).toFloat(),
+            o.optDouble("halo_size", 1.0).toFloat(), o.optDouble("grain", 1.0).toFloat())
+    }
+}
+
 class Bench(private val ctx: Context) {
     private val dir = ctx.getExternalFilesDir(null)!!
 
@@ -32,14 +46,16 @@ class Bench(private val ctx: Context) {
 
     /** [rotation]: degrees to turn the output upright. [publish]: save to the gallery instead of `<name>.out.jpg`.
      *  [crystal]: Extra Pro, crystal-by-crystal grain (beta: slow, tiled). */
-    fun run(name: String, runs: Int, halo: Float = 1f, grain: Float = 1f, film: String = "portra400",
-            rotation: Int = 0, publish: Boolean = false, crystal: Boolean = false): String {
+    fun run(name: String, runs: Int, recipe: Recipe = Recipe(), rotation: Int = 0, publish: Boolean = false,
+            crystal: Boolean = false): String {
         initEgl()
-        try { return develop(name, runs, halo, grain, film, rotation, publish, crystal) } finally { releaseEgl() }
+        try { return develop(name, runs, recipe, rotation, publish, crystal) } finally { releaseEgl() }
     }
 
-    private fun develop(name: String, runs: Int, halo: Float, grain: Float, film: String,
-                        rotation: Int, publish: Boolean, crystal: Boolean): String {
+    private fun develop(name: String, runs: Int, recipe: Recipe, rotation: Int, publish: Boolean, crystal: Boolean): String {
+        val film = recipe.film
+        val halo = recipe.halo
+        val grain = recipe.grain
         val out = StringBuilder()
         val ext = glGetString(GL_EXTENSIONS) ?: ""
         out.appendLine("GL_VERSION: ${glGetString(GL_VERSION)}")
@@ -62,7 +78,8 @@ class Bench(private val ctx: Context) {
         // Film baked by tools/bakefilm.py: layer matrix, characteristic curves, print LUT.
         val fm = JSONObject(ctx.assets.open("films/$film.json").bufferedReader().readText())
         out.appendLine("película: ${fm.getString("film")} -> ${fm.getString("paper")}")
-        val haloRadiusUm = fm.getDouble("halo_radius_um")
+        // ponytail: halo size 0.5-2x; past that the Gaussian weights over 7 pyramid levels get truncated
+        val haloRadiusUm = fm.getDouble("halo_radius_um") * recipe.haloSize.coerceIn(0.5f, 2f)
         // Grain from the datasheet: RMS granularity is σ(density)×1000 through a 48 µm aperture (area 1810 µm²).
         // Selwyn: σ·√area is constant, and the area that averages independent noise is at least one dye cloud.
         val rmsGranularity = fm.getDouble("rms_granularity")
@@ -170,7 +187,7 @@ class Bench(private val ctx: Context) {
                 glUniform4f(loc(pDemosaic, "uBlack"), black[0], black[1], black[2], black[3])
                 glUniform1f(loc(pDemosaic, "uWhite"), meta.getDouble("white").toFloat())
                 glUniformMatrix3fv(loc(pDemosaic, "uCamToScene"), 1, true, m, 0)
-                glUniform1f(loc(pDemosaic, "uGain"), meta.optDouble("gain", 1.0).toFloat())
+                glUniform1f(loc(pDemosaic, "uGain"), meta.optDouble("gain", 1.0).toFloat() * 2f.pow(recipe.ev))
                 val cw = meta.optJSONArray("clip_white")
                 glUniform3f(loc(pDemosaic, "uClipWhite"),
                     cw?.getDouble(0)?.toFloat() ?: 1f, cw?.getDouble(1)?.toFloat() ?: 1f, cw?.getDouble(2)?.toFloat() ?: 1f)
@@ -205,6 +222,8 @@ class Bench(private val ctx: Context) {
                 glUniform3fv(loc(pFinish, "uHaloTint"), 1, v3("halo_tint"), 0)
                 glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
                 glUniform1f(loc(pFinish, "uHaloStrength"), halo)
+                // colour slider -1..1 = up to half a stop more red and less blue (about a CC30 filter), or the reverse
+                glUniform3f(loc(pFinish, "uLayerGain"), 2f.pow(0.5f * recipe.color), 1f, 2f.pow(-0.5f * recipe.color))
                 glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
                 sampler(pFinish, "uCurves", 2, texCurves)
                 glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
@@ -232,7 +251,9 @@ class Bench(private val ctx: Context) {
                 filmUniforms(pCrystal)
                 // Poisson crystals developed with probability f: matched to the datasheet at f = 1/2 (as pcrender.py)
                 val s48 = rmsGranularity / 1000
-                val lam = FloatArray(3) { (0.5 * dMax.getDouble(it).let { d -> d * d } / (s48 * s48 * 1810) * umPerPx * umPerPx * K_CRYSTAL).toFloat() }
+                // grain slider: σ ∝ 1/√λ, so λ / g². ponytail: g ≥ 0.7, finer grain means more crystals (time ∝ λ, 2x at 0.7)
+                val g2 = grain.coerceAtLeast(0.7f).let { it * it }
+                val lam = FloatArray(3) { (0.5 * dMax.getDouble(it).let { d -> d * d } / (s48 * s48 * 1810) * umPerPx * umPerPx * K_CRYSTAL / g2).toFloat() }
                 glUniform3f(loc(pCrystal, "uLambda"), lam[0], lam[1], lam[2])
                 glUniform1f(loc(pCrystal, "uCloud"), (cloudUm / umPerPx).toFloat())
                 glUniform1ui(loc(pCrystal, "uSeed"), (run + 1) * -1640531535 + 12345)

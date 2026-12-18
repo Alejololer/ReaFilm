@@ -149,7 +149,7 @@ class MainActivity : Activity() {
                 report {
                     c.shoot(name)
                     val t0 = System.nanoTime()
-                    Bench(this).run(name, 1, film = f, rotation = rot, publish = true, crystal = cr)
+                    Bench(this).run(name, 1, Recipe(film = f), rotation = rot, publish = true, crystal = cr)
                     // keep the RAWs (dng) for the PC; drop the engine's working copies
                     for (x in listOf("$name.u16", "$name.short.u16")) File(getExternalFilesDir(null), x).delete()
                     "Revelada con ${filmName()} en %.1f s. Mírala en la galería.".format((System.nanoTime() - t0) / 1e9)
@@ -245,7 +245,9 @@ class MainActivity : Activity() {
         Thread {
             val report = try {
                 if (intent.getStringExtra("mode") == "capture") Capture(this).run()
-                else Bench(this).run(name, runs, halo, intent.getFloatExtra("grain", 1f), intent.getStringExtra("film") ?: "portra400",
+                else Bench(this).run(name, runs, Recipe(intent.getStringExtra("film") ?: "portra400",
+                    intent.getFloatExtra("ev", 0f), intent.getFloatExtra("color", 0f), halo,
+                    intent.getFloatExtra("halosize", 1f), intent.getFloatExtra("grain", 1f)),
                     crystal = intent.getBooleanExtra("crystal", false))
             } catch (t: Throwable) {
                 Log.e(TAG, "fallo", t); "ERROR: $t"

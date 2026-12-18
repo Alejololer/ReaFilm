@@ -71,7 +71,8 @@ def noise_weights(s):
 
 
 def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
-           debug=None, shaders=None):
+           debug=None, shaders=None, ev=0.0, color=0.0, halo_size=1.0):
+    """ev, color, halo_size (+ halo, grain): the user's 5 controls, as Recipe in Bench.kt."""
     """shaders: {name: GLSL body} to try a variant of a pass without touching the app's shaders."""
     """density: write layer densities (float) instead of the print, to measure grain.
     crop: (x, y, w, h), the crystal pass only runs there and only that part is returned.
@@ -117,7 +118,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         s48 = fm["rms_granularity"] / 1000   # σ(D) through the 48 µm datasheet aperture (area 1810 µm²)
         # Poisson crystals, developed with probability f: var(D over A) = d_max² f / (λ A). Matched to the
         # datasheet at f = 1/2, the point where the statistical grain is calibrated too.
-        lam_px = [0.5 * dm ** 2 / (s48 ** 2 * 1810) * um_per_px ** 2 * K_CRYSTAL for dm in fm["d_max"]]
+        lam_px = [0.5 * dm ** 2 / (s48 ** 2 * 1810) * um_per_px ** 2 * K_CRYSTAL / max(grain, 0.7) ** 2 for dm in fm["d_max"]]
 
     def tex(size, comps, dtype, data=None, linear=True):
         t = ctx.texture(size, comps, data, dtype=dtype)
@@ -152,7 +153,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     else:
         tex_shading = tex((1, 1), 4, "f2", np.ones(4, np.float16).tobytes())
 
-    center = math.log(fm["halo_radius_um"] / um_per_px) / math.log(2.0)
+    center = math.log(fm["halo_radius_um"] * min(max(halo_size, 0.5), 2.0) / um_per_px) / math.log(2.0)
     weights = [math.exp(-0.5 * ((i - center) / 0.8) ** 2) for i in range(1, LEVELS + 1)]
     wsum = sum(weights)
 
@@ -189,7 +190,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             sampler(p, "uBayer", 0, tex_bayer); sampler(p, "uShading", 1, tex_shading); sampler(p, "uShort", 2, tex_short)
             setu(p, "uShortRatio", short_ratio if short else 0.0)
             setu(p, "uCfa", tuple(meta["cfa"])); setu(p, "uBlack", tuple(meta["black"])); setu(p, "uWhite", float(meta["white"]))
-            setu(p, "uCamToScene", mat3(meta["cam_to_scene"])); setu(p, "uGain", float(meta.get("gain", 1.0)))
+            setu(p, "uCamToScene", mat3(meta["cam_to_scene"])); setu(p, "uGain", float(meta.get("gain", 1.0)) * 2.0 ** ev)
             setu(p, "uClipWhite", tuple(meta.get("clip_white", (1, 1, 1))))
             tex_exp.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
@@ -216,6 +217,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
             setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
             setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
+            setu(p, "uLayerGain", (2.0 ** (0.5 * color), 1.0, 2.0 ** (-0.5 * color)))
             sampler(p, "uCurves", 2, tex_curves); setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"]))
             tex_layers.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
@@ -301,13 +303,16 @@ if __name__ == "__main__":
     ap.add_argument("foto"); ap.add_argument("film"); ap.add_argument("out")
     ap.add_argument("--halo", type=float, default=1.0); ap.add_argument("--grain", type=float, default=1.0)
     ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--ev", type=float, default=0.0); ap.add_argument("--color", type=float, default=0.0)
+    ap.add_argument("--halo-size", type=float, default=1.0)
     ap.add_argument("--exacto", default="", help="coma: " + ",".join(EXACT))
     ap.add_argument("--recorte", default="", help="x,y,ancho,alto")
     a = ap.parse_args()
     ex = tuple(x for x in a.exacto.split(",") if x)
     assert all(x in EXACT for x in ex), ex
     crop = tuple(int(v) for v in a.recorte.split(",")) if a.recorte else None
-    img, med = render(a.foto, a.film, a.halo, a.grain, a.runs, exact=ex, crop=crop)
+    img, med = render(a.foto, a.film, a.halo, a.grain, a.runs, exact=ex, crop=crop, ev=a.ev, color=a.color,
+                      halo_size=a.halo_size)
     Image.fromarray(img).save(a.out, quality=92)
     for k, v in med.items():
         print(f"  {k:24s} {v:7.1f} ms")

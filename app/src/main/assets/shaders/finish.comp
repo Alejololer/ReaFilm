@@ -16,6 +16,7 @@ uniform mat3 uLayerM;        // scene RGB -> exposure of each layer (film spectr
 uniform vec3 uHaloTint;      // how the light bounced off the base re-exposes each layer (red first)
 uniform vec3 uHaloSrc;       // which layer's light reaches the base (red: it gets through deepest)
 uniform float uHaloStrength; // 0 none, 1 real film, 2 exaggerated
+uniform vec3 uLayerGain;     // user colour control: red / blue layer exposure (1, 1, 1 = the real film)
 
 // Datasheet curve: layer exposure -> layer density.
 vec3 curve(vec3 e) {
@@ -65,6 +66,8 @@ void main() {
     // ponytail: fixed knee, a per-film knob if a film needs softer edge halation.
     vec3 l = uLayerM * b;
     e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);
+    // After the halo and its knee, so the colour slider never moves where the halo starts.
+    e *= uLayerGain;
 
     imageStore(uOut, p, vec4(curve(e), 1.0));
 }
