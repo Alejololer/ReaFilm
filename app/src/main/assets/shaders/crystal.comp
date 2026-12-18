@@ -1,5 +1,5 @@
 // Extra Pro, "cristal por cristal": grain from individual crystals instead of per-pixel statistics.
-// Input: the exposure of each layer per pixel (finish.comp up to the halo, written before the grain), full res.
+// Input: the density of each layer per pixel, curve(exposure) (finish.comp), full res.
 // Each pixel is a cell holding Poisson(λ) crystals per layer at random positions. A crystal develops when its own
 // threshold (uniform, hashed) is below f = curve(exposure) / d_max, so the mean density is exactly the datasheet
 // curve; what changes is only the grain, which now comes from counting crystals. The exposure is constant over each
@@ -8,12 +8,10 @@
 // Dispatched in tiles (uOffset): ~10^12 crystal visits per 12 MP frame would trip the GPU watchdog in one go.
 layout(local_size_x = 16, local_size_y = 16) in;
 
-uniform highp sampler2D uE;       // layer exposure (r, g, b layers), full res, linear
-uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density
+uniform highp sampler2D uE;       // density of each layer (r, g, b), full res: f = d / d_max
 uniform highp sampler3D uPrint;   // negative layer densities -> display sRGB
 layout(rgba8, binding = 0) writeonly uniform highp image2D uOut;
 
-uniform vec2 uLogE;
 uniform vec3 uDMax;
 uniform float uLutMax;
 uniform vec3 uLambda;   // expected crystals per pixel, per layer (from the datasheet RMS granularity)
@@ -51,10 +49,7 @@ void main() {
         float lam = uLambda[c];
         for (int cy = -R; cy <= R; cy++) for (int cx = -R; cx <= R; cx++) {
             ivec2 q = p + ivec2(cx, cy);
-            float ev = texelFetch(uE, clamp(q, ivec2(0), sz - 1), 0)[c];
-            float logE = log(max(ev, 1e-9)) / 2.302585;
-            float t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-            float f = textureLod(uCurves, vec2(t, 0.5), 0.0)[c] / uDMax[c];
+            float f = texelFetch(uE, clamp(q, ivec2(0), sz - 1), 0)[c] / uDMax[c];
             uint h0 = pcg((uint(q.y) * 65537u + uint(q.x)) * 3u + uint(c) ^ uSeed);
             // crystal count: Poisson(λ), normal approximation (λ is in the hundreds)
             float z = sqrt(-2.0 * log(u01(h0))) * cos(6.2831853 * u01(pcg(h0)));

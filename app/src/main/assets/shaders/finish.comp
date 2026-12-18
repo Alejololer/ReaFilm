@@ -1,4 +1,5 @@
-// Exposure of each film layer per pixel: chroma cleanup, layer sensitivities and halation. Full resolution, rgba16f.
+// Density of each film layer per pixel: chroma cleanup, layer sensitivities, halation and the datasheet curve.
+// Full resolution, rgba16f (fp16 steps ≤ 0.001 D: < 0.1 print level).
 // develop.comp (fast) or crystal.comp (Extra Pro) turn it into the print.
 // Film data baked by tools/bakefilm.py from spektrafilm profiles (A. Volpato, CC BY-SA 4.0).
 layout(local_size_x = 16, local_size_y = 16) in;
@@ -9,10 +10,21 @@ uniform highp sampler2D uChroma;  // scene blurred to quarter res (pyramid level
 uniform highp sampler2D uChroma2; // 1/16 res (level 4): flat areas, where the 1/4 res colour still shows noise blotches
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
+uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density (r, g, b = cyan, magenta, yellow layers)
+uniform vec2 uLogE;          // range of the curve texture: min, max
 uniform mat3 uLayerM;        // scene RGB -> exposure of each layer (film spectral sensitivities)
 uniform vec3 uHaloTint;      // how the light bounced off the base re-exposes each layer (red first)
 uniform vec3 uHaloSrc;       // which layer's light reaches the base (red: it gets through deepest)
 uniform float uHaloStrength; // 0 none, 1 real film, 2 exaggerated
+
+// Datasheet curve: layer exposure -> layer density.
+vec3 curve(vec3 e) {
+    vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
+    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    return vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
+                textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
+                textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
+}
 
 void main() {
     ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -54,5 +66,5 @@ void main() {
     vec3 l = uLayerM * b;
     e += uHaloStrength * uHaloTint * max(dot(uHaloSrc, h) - 2.0 * dot(uHaloSrc, l), 0.0);
 
-    imageStore(uOut, p, vec4(e, 1.0));
+    imageStore(uOut, p, vec4(curve(e), 1.0));
 }

@@ -78,7 +78,7 @@ class Bench(private val ctx: Context) {
         val pDown = program("down.comp")
         val pUp = program("up.comp")
         val pFinish = program("finish.comp")
-        // finish.comp writes each layer's exposure; develop.comp (fast) or crystal.comp (Extra Pro) makes the print.
+        // finish.comp writes each layer's density; develop.comp (fast) or crystal.comp (Extra Pro) makes the print.
         val pDevelop = if (crystal) 0 else program("develop.comp")
         val pCrystal = if (crystal) program("crystal.comp") else 0
 
@@ -195,7 +195,7 @@ class Bench(private val ctx: Context) {
                     dispatch(sizes[i].first, sizes[i].second)
                 }
             }
-            timed("capas (color + halo)") {
+            timed("capas (color + halo + curva)") {
                 glUseProgram(pFinish)
                 sampler(pFinish, "uExp", 0, texExp)
                 sampler(pFinish, "uHalo", 1, acc[0])
@@ -206,16 +206,16 @@ class Bench(private val ctx: Context) {
                 glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
                 glUniform1f(loc(pFinish, "uHaloStrength"), halo)
                 glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
+                sampler(pFinish, "uCurves", 2, texCurves)
+                glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
                 image(texLayers, GL_RGBA16F)
                 dispatch(w, h)
             }
             fun filmUniforms(pr: Int) {   // shared by develop.comp and crystal.comp
                 glUseProgram(pr)
                 sampler(pr, "uE", 0, texLayers)
-                sampler(pr, "uCurves", 2, texCurves)
                 glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_3D, texPrint)
                 glUniform1i(loc(pr, "uPrint"), 3)
-                glUniform2f(loc(pr, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
                 glUniform3f(loc(pr, "uDMax"), dMax.getDouble(0).toFloat(), dMax.getDouble(1).toFloat(), dMax.getDouble(2).toFloat())
                 glUniform1f(loc(pr, "uLutMax"), fm.getDouble("lut_max").toFloat())
             }

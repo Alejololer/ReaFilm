@@ -143,7 +143,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
     pyr = [tex(s, 4, fdt) for s in sizes]
     acc = [tex(s, 4, fdt) for s in sizes]
     tex_halo = acc[0]
-    tex_layers = tex((w, h), 4, fdt, linear=False)   # exposure of each layer (finish.comp)
+    tex_layers = tex((w, h), 4, fdt, linear=False)   # density of each layer (finish.comp)
     tex_out = tex((w, h), 4, "f4" if density else "f1", linear=False)
     sh = meta.get("shading")
     if sh:
@@ -210,19 +210,20 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                 acc[i].bind_to_image(0, read=False, write=True)
                 dispatch(p, sizes[i])
 
-        def finish():   # layer exposure per pixel
+        def finish():   # layer density per pixel
             p = prog["finish"]
             sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, tex_halo)
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
             setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
             setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
+            sampler(p, "uCurves", 2, tex_curves); setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"]))
             tex_layers.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
 
         def film_uniforms(p):   # shared by develop.comp and crystal.comp
-            sampler(p, "uE", 0, tex_layers); sampler(p, "uCurves", 2, tex_curves)
+            sampler(p, "uE", 0, tex_layers)
             tex_print.use(location=3); setu(p, "uPrint", 3)
-            setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"])); setu(p, "uDMax", tuple(fm["d_max"]))
+            setu(p, "uDMax", tuple(fm["d_max"]))
             setu(p, "uLutMax", float(fm["lut_max"]))
 
         def develop():
@@ -258,7 +259,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                                      s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(3)]
                 tex_halo = tex((w, h), 4, "f4", np.stack(out + [np.ones((h, w))], -1).astype(np.float32).tobytes())
             timed("halo exacto (FFT, CPU)", exact_halo)
-        timed("capas (color + halo)", finish)
+        timed("capas (color + halo + curva)", finish)
         if "cristal" not in exact:
             timed("grano + curva + copia", develop)
         else:
