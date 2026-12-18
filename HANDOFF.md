@@ -42,7 +42,7 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
 - **Orientación:** se toma del sensor de orientación al disparar, así que las fotos horizontales ya salen derechas.
 - **Modo CRISTAL β** (Extra Pro): cristal por cristal en el teléfono, ~60 s por foto. Avisa antes de activarse. Coincide con la PC (|d| 0,38 en bloques 8×8).
 - Los RAW (`.dng` y `_short.dng`) se siguen guardando en la carpeta interna para la PC; las copias de trabajo `.u16` se borran.
-- **Pendiente:** comparar el JSON que arma el teléfono contra el de `dng2bayer.py` con la misma foto, y verificar el flujo completo con el disparador.
+- **Verificado con 23 fotos reales** (17-12, interiores con gente y exteriores, las 8 películas, 3 en cristal): todas se revelaron en el teléfono. El JSON que arma el teléfono es idéntico al de `dng2bayer.py` (matriz, sombreado, negro/blanco, disparo corto). Modo rápido: ~0,12 s de GPU + 0,22 s de JPEG.
 
 ## Por hacer (en orden)
 
