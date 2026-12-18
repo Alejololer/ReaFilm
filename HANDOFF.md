@@ -53,7 +53,7 @@ App Android (APK para amigos, iOS por sideload al final) que simula película de
    - ~~Prueba del triángulo de nuevo~~ **hecha (17-12): 6 de 12, p≈0,18, ya no se distingue** (antes 9 de 12).
 4. Medir cristal por cristal en el teléfono (por mosaicos, sin que salte el watchdog) e integrarlo como Extra Pro con su aviso de tiempo y batería.
 5. Comparar contra spektrafilm en la PC: neón verde que sale amarillo, árbol amarillo bajo LED.
-6. Exposición de noche: hoy sube casi a nivel de día; la película a mano saldría más oscura.
+6. ~~Exposición de noche~~: resuelto sin cambios. Con los JSON reconvertidos ya sale igual o más oscura que CineStill real (ver CAMBIOS.md). Si una foto vieja sale muy clara, reconvertirla con `dng2bayer.py`.
 7. **Fase 3, interfaz:** cámara antigua con visor y contador de rollo, selector de rollos con ficha y ejemplo, presets propios con ajuste en vivo, orientación con el sensor (las fotos horizontales salen giradas).
 8. **Fase 4, enlace con la PC:** ejecutable distribuible que detecta el teléfono (`adb reverse`) o se empareja por QR en Wi-Fi; manda RAW + receta JSON; lotes.
 9. Fase 5 (compartir: pruebas en 2–3 teléfonos de amigos, firma, GitHub Releases), Fase 6 (Extra Pro completo) y Fase 7 (iOS: Metal, Kotlin Multiplatform, AltStore).
