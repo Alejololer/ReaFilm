@@ -80,9 +80,9 @@ Decisión del usuario: ajustes en vivo **en los dos lugares, con avisos**: en el
 
 **Hecho (commit e1b3976):** los 5 controles ya están en el motor como `Recipe` (`Bench.kt`) y en `pcrender.py` con las mismas claves (`film, ev, color, halo, halo_size, grain`): la receta que enviará el enlace con la PC. Con todo por defecto la imagen es idéntica bit a bit a la anterior; con controles movidos, teléfono contra PC 0,57 de media. `bench.ps1` acepta `-Ev -Color -HaloSize`.
 
-**Por hacer, en orden:**
-1. **Ajuste exacto sobre la foto tomada:** dejar de borrar los `.u16` en el disparador (`MainActivity.kt`, tras `Bench.run`), conservar solo las últimas 5 fotos (~50 MB cada una) y escribir `foto_X.recipe.json` (receta + rotación). Pantalla AJUSTAR desde la foto: 5 deslizadores, re-revelar al soltar en un hilo único (el último pedido gana, siempre modo rápido, semilla fija), `publish=false` mientras se ajusta y GUARDAR publica una sola vez. El nombre de la foto sale del DISPLAY_NAME `ReaFilm_<fecha_hora>_...`. Aviso: solo las últimas 5 fotos se pueden ajustar.
-2. **Visor aproximado:** GLSurfaceView + textura OES con el camino de color de `tools/filtro.py` (linealizar → ganancia → matriz de capas → curva → LUT de copia). Calibrar la ganancia fija con los pares JPEG+RAW de `samples/raw` y dar el error en el aviso. Solo exposición y color se ven en vivo; halo y grano solo en la foto. Ojo con la matriz de transformación del SurfaceTexture y con cambiar la superficie de salida en `Capture.open`.
-3. **Presets:** algunos de fábrica (p. ej. "Tungsteno 800 · Noche neón" = halo 1,3, grano 1,1) y "Mis presets" (receta + nombre en prefs).
-4. **Contador de rollo** decorativo (n/36, mantener pulsado para rebobinar, sin bloquear).
+**Hecho (sin probar en pantalla, el teléfono estaba bloqueado):**
+- Visor con la película aproximada (`FilmPreview.kt`), panel AJUSTES con los 5 controles (exposición y color se ven en vivo), PRESETS (5 de fábrica + "Mis presets" guardados con nombre), contador de rollo FOTO n/36 (mantener pulsado para rebobinar, no bloquea).
+- Cada disparo guarda `foto_X.recipe.json` y conserva la copia de trabajo del RAW de las últimas 5 fotos. En la foto, AJUSTAR re-revela desde el RAW al soltar cada control (hilo único, gana el último pedido, modo rápido) y GUARDAR crea una foto nueva en la galería.
+
+**Por hacer:**
 5. Compilar, instalar y probar en el teléfono; CAMBIOS.md si algo cambia la imagen; HANDOFF y push.
