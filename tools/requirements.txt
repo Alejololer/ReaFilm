@@ -1,0 +1,6 @@
+imagecodecs==2026.3.6
+moderngl==5.13.0
+numpy==2.4.6
+pillow==13.0.0
+rawpy==0.28.0
+tifffile==2026.3.3
