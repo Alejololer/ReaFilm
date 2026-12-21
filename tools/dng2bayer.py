@@ -55,7 +55,7 @@ def color_matrix(t, rat):
     street lights yellow-gold (saturated colours are where the two calibrations differ most)."""
     m1 = rat(t[50721]).reshape(3, 3)
     if 50722 not in t or 50728 not in t:
-        return m1
+        return m1, None
     m2 = rat(t[50722]).reshape(3, 3)
     c1, c2 = CCT.get(t.get(50778), 6504.0), CCT.get(t.get(50779), 2856.0)
     neutral = rat(t[50728])
@@ -68,7 +68,7 @@ def color_matrix(t, rat):
         n = (x - 0.3320) / (0.1858 - y)                              # McCamy
         cct = float(np.clip(449 * n ** 3 + 3525 * n ** 2 + 6823.3 * n + 5520.33, 1500, 15000))
     print(f"luz de la escena ~{cct:.0f} K (peso de la matriz {c1:.0f} K: {w:.2f})")
-    return m
+    return m, cct
 
 
 def from_dng(path):
@@ -86,7 +86,7 @@ def from_dng(path):
     with tifffile.TiffFile(str(path)) as tf:
         t = {k.code: k.value for k in tf.pages[0].tags.values()}
     rat = lambda v: np.array(v[0::2], float) / np.array(v[1::2], float)
-    cam_from_xyz = color_matrix(t, rat)
+    cam_from_xyz, cct = color_matrix(t, rat)
     shading = gain_maps(bytes(t[51009])) if 51009 in t else None
     # Camera -> XYZ keeps the scene illuminant (no white balance) -> linear sRGB.
     m = XYZ_TO_SRGB @ np.linalg.inv(cam_from_xyz)
@@ -99,6 +99,10 @@ def from_dng(path):
         meta["shading"] = shading
     if 50728 in t:  # sanity: the camera's own neutral should land near grey for a daylight scene
         n = m @ rat(t[50728])
+        # the light the phone measured, for the lab (Auto): scene RGB at luminance 1. Capture.kt writes the same.
+        meta["luz_rgb"] = (n / (n @ [0.2126, 0.7152, 0.0722])).tolist()
+        if cct:
+            meta["luz_k"] = round(cct)
         print(f"AsShotNeutral -> sRGB lineal {np.round(n / n.max(), 3)} (≈ [1,1,1] con luz de día)")
     return bayer, meta
 

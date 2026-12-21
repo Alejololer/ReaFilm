@@ -61,6 +61,8 @@ private val FACTORY = listOf(
     "Retrato 400 · Cálido" to Recipe("portra400", ev = 0.3f, color = 0.4f),
     "Tungsteno 800 · Noche neón" to Recipe("vision500t", halo = 1.3f, grain = 1.1f),
     "Tungsteno 800 · Halo soñado" to Recipe("vision500t", halo = 1.8f, haloSize = 1.6f),
+    "Tungsteno 800 · Noche americana" to Recipe("vision500t", ev = -0.7f, lab = "noche"),
+    "Retrato 400 · Bombillo dorado" to Recipe("portra400", lab = "dia"),
     "Oro 200 · Verano" to Recipe("gold200", ev = 0.5f, color = 0.3f, grain = 1.2f),
 )
 
@@ -156,8 +158,15 @@ class MainActivity : Activity() {
 
     private fun filmName(id: String = recipe.film) = films.firstOrNull { it.first == id }?.second?.optString("nombre", id) ?: id
 
-    /** The 5 controls. [onChange] on every move (live viewfinder), [onRelease] when the finger lifts (re-develop). */
-    private fun controls(start: Recipe, onChange: (Recipe) -> Unit, onRelease: (Recipe) -> Unit): LinearLayout {
+    /** What the lab saw, from the photo's own metadata: "noche, luz cálida ~3000 K". */
+    private fun light(name: String) = runCatching {
+        val j = JSONObject(File(dir, "$name.json").readText()); val k = j.getInt("luz_k")
+        val scene = when { !j.has("ev100") -> ""; j.getDouble("ev100") >= 10 -> "día, "; j.getDouble("ev100") < 4.5 -> "noche, "; else -> "interior o atardecer, " }
+        scene + "luz " + when { k < 3600 -> "cálida"; k < 4600 -> "algo cálida"; k < 6200 -> "de día"; else -> "fría" } + " ~${(k + 50) / 100 * 100} K"
+    }.getOrNull()
+
+    /** The lab setting and the 5 controls. [seen]: what Auto measured. [onChange] on every move (live viewfinder), [onRelease] when the finger lifts (re-develop). */
+    private fun controls(start: Recipe, seen: String?, onChange: (Recipe) -> Unit, onRelease: (Recipe) -> Unit): LinearLayout {
         var r = start
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8.dp, 0, 8.dp, 4.dp) }
         val loads = ArrayList<(Recipe) -> Unit>()
@@ -177,6 +186,15 @@ class MainActivity : Activity() {
             })
             box.addView(txt); box.addView(sb, LinearLayout.LayoutParams(-1, 36.dp))
         }
+        val lab = label("", 12f).apply { gravity = Gravity.START; background = plate(8, BODY) }
+        loads += { x -> lab.text = "LABORATORIO  ⟳  " + when (x.lab) {
+            "dia" -> "DÍA\nequilibra para sol; con bombillos sale naranja"
+            "noche" -> "NOCHE\nequilibra para bombillos; de día sale azul"
+            else -> "AUTOMÁTICO\n" + (seen ?: "equilibra para la luz que mide el teléfono") } }
+        lab.setOnClickListener {
+            r = r.copy(lab = Recipe.LABS[(Recipe.LABS.indexOf(r.lab) + 1) % 3]); loads.forEach { it(r) }; onChange(r); onRelease(r)
+        }
+        box.addView(lab, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
         row("EXPOSICIÓN", -2f, 2f, { it.ev }, { x, v -> x.copy(ev = v) }, "%+.1f")
         row("COLOR  azul ⟷ rojo", -1f, 1f, { it.color }, { x, v -> x.copy(color = v) }, "%+.2f")
         row("HALO", 0f, 2f, { it.halo }, { x, v -> x.copy(halo = v) }, "%.2f")
@@ -246,6 +264,7 @@ class MainActivity : Activity() {
         }
         val view = FilmPreview(this, c.previewSize) { s -> Thread { report { c.open(s); null } }.start() }
         view.recipe = recipe
+        c.onLight = { view.luz = it }
         finder.addView(view, FrameLayout.LayoutParams(-1, -1))
         finder.addView(FrameLines(this), FrameLayout.LayoutParams(-1, -1))
         status = label(if (roll >= ROLL) "Rollo lleno: rebobina en Ajustes" else "", 11f).apply {
@@ -313,7 +332,7 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams(0, 120.dp, 1f).apply { setMargins(2.dp, 4.dp, 2.dp, 4.dp) })
                 }
                 card.addView(ejemplos)
-                if (active) card.addView(controls(recipe, { r -> recipe = r; view.recipe = r }, {}))
+                if (active) card.addView(controls(recipe, null, { r -> recipe = r; view.recipe = r }, {}))
                 else card.setOnClickListener { recipe = recipe.copy(film = id); showChip(); view.recipe = recipe; fillSheet() }
                 list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8.dp })
             }
@@ -526,7 +545,7 @@ class MainActivity : Activity() {
         val film = label("▣  ${filmName(r.film)}", 13f).apply { background = plate() }
         film.setOnClickListener { pickFilm { r = r.copy(film = it); film.text = "▣  ${filmName(it)}"; redevelop(r) } }
         root.addView(film, LinearLayout.LayoutParams(-1, -2).apply { setMargins(16.dp, 4.dp, 16.dp, 0) })
-        root.addView(ScrollView(this).apply { addView(controls(r, { x -> r = x }, { x -> r = x; redevelop(x) })) },
+        root.addView(ScrollView(this).apply { addView(controls(r, light(name), { x -> r = x }, { x -> r = x; redevelop(x) })) },
             LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.36).toInt()))
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(0, 4.dp, 0, 12.dp) }
         bar.addView(label("‹ VOLVER", 13f).apply { setOnClickListener { showPhoto(uri) } })
@@ -574,7 +593,7 @@ class MainActivity : Activity() {
                 if (intent.getStringExtra("mode") == "capture") Capture(this).run()
                 else Bench(this).run(name, runs, Recipe(intent.getStringExtra("film") ?: "portra400",
                     intent.getFloatExtra("ev", 0f), intent.getFloatExtra("color", 0f), halo,
-                    intent.getFloatExtra("halosize", 1f), intent.getFloatExtra("grain", 1f)),
+                    intent.getFloatExtra("halosize", 1f), intent.getFloatExtra("grain", 1f), intent.getStringExtra("lab") ?: "auto"),
                     crystal = intent.getBooleanExtra("crystal", false))
             } catch (t: Throwable) {
                 Log.e(TAG, "fallo", t); "ERROR: $t"

@@ -150,6 +150,11 @@ def wratten25(wl=WL):
     return 1 / (1 + np.exp(-(wl - 595) / 8))
 
 
+def light_rgb(name):
+    l = xyz(planck(ILLUM[name])) / xyz(planck(ILLUM["D65"]))[1] @ XYZ_TO_SRGB.T
+    return (l / (l @ SRGB_TO_XYZ[1])).round(5).tolist()
+
+
 def bake(film_name, paper_name, spec=None):
     spec = spec or {}
     fi, F = load(film_name)
@@ -244,7 +249,9 @@ def bake(film_name, paper_name, spec=None):
                 nombre=spec.get("nombre", fi["name"]), descripcion=spec.get("descripcion", ""),
                 rms_granularity=spec.get("rms", 10.0), cloud_um=spec.get("cloud_um", 6.0),
                 halo_tint=list(spec.get("halo", AH[fi["antihalation"]])), halo_src=list(spec.get("halo_src", (1, 0, 0))),
-                halo_radius_um=spec.get("halo_radius_um", 400.0))
+                halo_radius_um=spec.get("halo_radius_um", 400.0),
+                # the lab: scene RGB (luminance 1) of the light this film is made for, and of the Día / Noche settings
+                luz_ref=light_rgb(fi["reference_illuminant"]), luz_dia=light_rgb("D55"), luz_noche=light_rgb("T"))
     return meta, lut, (m, neg_density, to_display)
 
 
@@ -294,9 +301,9 @@ AH = {"strong": (0.01, 0.001, 0.0),   # Kodak still films: anti-halation backing
 P = "kodak_portra_endura"
 CATALOG = {  # app id: (negative, paper, spec)
     "portra400": ("kodak_portra_400", P, dict(nombre="Retrato 400", rms=10,
-        descripcion="Natural y suave, piel cálida. Neutra de día; naranja con bombillos.")),
+        descripcion="Natural y suave, piel cálida. Con el laboratorio en DÍA, los bombillos salen naranja.")),
     "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"], halo_radius_um=250.0,  # pushed: est.; radius: ref. glow peaks 280–600 µm, gone by ~1.4 mm
-        descripcion="Hecha para luz de bombillo: de noche neutra con halos rojos; de día azul-turquesa.")),
+        descripcion="Hecha para la noche: halos rojos alrededor de las luces. Con el laboratorio en NOCHE, el día sale azul.")),
     "gold200": ("kodak_gold_200", P, dict(nombre="Oro 200", rms=12,
         descripcion="Cálida y amarilla, de álbum familiar. Mejor con sol.")),
     "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(1.4, 0.35, 0.0), halo_radius_um=250.0,  # est., same ×7 as CineStill
@@ -310,7 +317,7 @@ CATALOG = {  # app id: (negative, paper, spec)
         descripcion="Blanco y negro con filtro rojo: cielo azul casi negro, nubes y piel claras. Mejor con sol.")),
     "azul": ("kodak_portra_400", P, dict(nombre="Azul imposible", rms=10, mix=[[1, 0, 0], [0, 1, 0], [0, 0, 2]],
         halo=(0.0, 0.04, 0.25), halo_src=(0, 0, 1),
-        descripcion="Un paso más de exposición en el azul: de día todo azulado; con bombillos casi normal pero con halos azules.")),
+        descripcion="Un paso más de exposición en el azul: todo azulado, y halos azules en las luces de noche.")),
 }
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import kotlin.math.pow
 class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (Surface) -> Unit) :
     GLSurfaceView(ctx), GLSurfaceView.Renderer {
     @Volatile var recipe = Recipe()
+    @Volatile var luz = doubleArrayOf(1.0, 1.0, 1.0)   // light the phone measures (scene RGB)
     private lateinit var st: SurfaceTexture
     private var prog = 0; private var camTex = 0; private var curveTex = 0; private var lutTex = 0
     private var film: String? = null
@@ -57,7 +58,10 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         glUniformMatrix4fv(loc("uTex"), 1, false, texM, 0)
         val m = FloatArray(9) { fm.getJSONArray("layer_matrix").getDouble(it).toFloat() }
         glUniformMatrix3fv(loc("uLayerM"), 1, true, m, 0)
-        glUniform3f(loc("uLayerGain"), 2f.pow(0.5f * r.color), 1f, 2f.pow(-0.5f * r.color))   // as Bench.kt
+        // The preview comes already balanced to white by the phone: put the light back per layer, then the lab's correction.
+        val lab = Bench.labGain(fm, r.lab, luz); val lit = Bench.layers(fm, luz); val white = Bench.layers(fm, doubleArrayOf(1.0, 1.0, 1.0))
+        val g = FloatArray(3) { (lit[it] / white[it]).toFloat() * lab[it] }
+        glUniform3f(loc("uLayerGain"), g[0] * 2f.pow(0.5f * r.color), g[1], g[2] * 2f.pow(-0.5f * r.color))   // as Bench.kt
         glUniform1f(loc("uGain"), K * 2f.pow(r.ev))
         glUniform2f(loc("uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
         glUniform1f(loc("uLutMax"), fm.getDouble("lut_max").toFloat())

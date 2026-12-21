@@ -27,6 +27,8 @@ import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit.SECONDS
+import kotlin.math.log2
+import kotlin.math.roundToInt
 
 /** Main back camera with RAW. Each shot is a 2-frame RAW burst: the auto-exposed frame plus a frame 4 EV shorter
  *  (`<name>_short.dng`) that keeps lamps and sky unclipped, for the halation. The auto-exposed frame also yields the
@@ -61,6 +63,8 @@ class Capture(private val ctx: Context) {
     private var yuv: ImageReader? = null
     private var cam: CameraDevice? = null
     private var session: CameraCaptureSession? = null
+    /** Scene RGB of the light the phone measures, a few times per second: for the viewfinder's lab correction. */
+    @Volatile var onLight: ((DoubleArray) -> Unit)? = null
     @Volatile private var last: TotalCaptureResult? = null   // latest preview result: the auto-exposure values
 
     init {
@@ -96,7 +100,10 @@ class Capture(private val ctx: Context) {
             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
         s.setRepeatingRequest(req.build(), object : CameraCaptureSession.CaptureCallback() {
-            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) { last = res }
+            override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) {
+                last = res
+                if (res.frameNumber % 10 == 0L) onLight?.let { f -> colour(res).luz?.let(f) }
+            }
         }, h)
     }
 
@@ -167,27 +174,7 @@ class Capture(private val ctx: Context) {
         val black = r.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)?.map { it.toDouble() }
             ?: listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1).map { (x, y) -> pat.getOffsetForIndex(x, y).toDouble() }
         val white = r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)!!
-        fun mat(k: CameraCharacteristics.Key<android.hardware.camera2.params.ColorSpaceTransform>) =
-            ch.get(k)?.let { t -> DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() } }
-        val m1 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)!!
-        val m2 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
-        val neutral = r.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it.toDouble() }?.toDoubleArray()
-        var camFromXyz = m1
-        if (m2 != null && neutral != null) {   // ColorMatrix interpolated in 1/CCT for the scene light (dng2bayer.color_matrix)
-            val cct = mapOf(17 to 2856.0, 21 to 6504.0, 20 to 5503.0, 23 to 5003.0, 2 to 3200.0, 3 to 2856.0, 1 to 5500.0, 22 to 7504.0)
-            val c1 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt()] ?: 6504.0
-            val c2 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()] ?: 2856.0
-            var t = 5000.0
-            repeat(20) {
-                val w = ((1 / t - 1 / c2) / (1 / c1 - 1 / c2)).coerceIn(0.0, 1.0)
-                camFromXyz = DoubleArray(9) { w * m1[it] + (1 - w) * m2[it] }
-                val xyz = mul(inv(camFromXyz), neutral)
-                val x = xyz[0] / xyz.sum(); val y = xyz[1] / xyz.sum(); val n = (x - 0.3320) / (0.1858 - y)
-                t = (449 * n * n * n + 3525 * n * n + 6823.3 * n + 5520.33).coerceIn(1500.0, 15000.0)
-            }
-        }
-        val xyzToSrgb = doubleArrayOf(3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570)
-        val camToScene = mmul(xyzToSrgb, inv(camFromXyz))
+        val (camFromXyz, camToScene, luz, luzK) = colour(r)
         val cw = mul(camFromXyz, doubleArrayOf(0.9505, 1.0, 1.089)).let { v -> v.map { it / v.max() } }
         fun ev(x: TotalCaptureResult) = x.get(CaptureResult.SENSOR_EXPOSURE_TIME)!! * x.get(CaptureResult.SENSOR_SENSITIVITY)!!.toDouble()
         val j = JSONObject()
@@ -195,6 +182,11 @@ class Capture(private val ctx: Context) {
             .put("cfa", JSONArray(cfa.toList())).put("black", JSONArray(black)).put("white", white.toDouble())
             .put("cam_to_scene", JSONArray(camToScene.toList())).put("gain", 1.85).put("frame_mm", 36.0)
             .put("clip_white", JSONArray(cw)).put("short_ratio", ev(r) / ev(short))
+        luz?.let { j.put("luz_rgb", JSONArray(it.toList())) }
+        luzK?.let { j.put("luz_k", it.roundToInt()) }
+        // brightness of the scene (EV at ISO 100): tells night from day for the lab's label
+        val ap = r.get(CaptureResult.LENS_APERTURE)?.toDouble() ?: 1.8
+        j.put("ev100", log2(ap * ap / (ev(r) / 1e9 / 100)))
         // ponytail: assumes RAW size == active array, true on the Z Flip 7; crop the map if a phone differs
         r.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
             // per CFA position (x + 2y): which RGGB channel (R, G even = red row, G odd = blue row, B) sits there
@@ -208,6 +200,37 @@ class Capture(private val ctx: Context) {
             j.put("shading", JSONObject().put("w", m.columnCount).put("h", m.rowCount).put("maps", maps))
         }
         return j
+    }
+
+    /** Camera colour for the light of one frame: XYZ -> camera, camera -> scene RGB, and that light (scene RGB at
+     *  luminance 1, and its temperature in K). */
+    private data class Colour(val camFromXyz: DoubleArray, val camToScene: DoubleArray, val luz: DoubleArray?, val k: Double?)
+    private fun colour(r: TotalCaptureResult): Colour {
+        fun mat(k: CameraCharacteristics.Key<android.hardware.camera2.params.ColorSpaceTransform>) =
+            ch.get(k)?.let { t -> DoubleArray(9) { t.getElement(it % 3, it / 3).toDouble() } }
+        val m1 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)!!
+        val m2 = mat(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+        val neutral = r.get(CaptureResult.SENSOR_NEUTRAL_COLOR_POINT)?.map { it.toDouble() }?.toDoubleArray()
+        var camFromXyz = m1; var k: Double? = null
+        if (m2 != null && neutral != null) {   // ColorMatrix interpolated in 1/CCT for the scene light (dng2bayer.color_matrix)
+            val cct = mapOf(17 to 2856.0, 21 to 6504.0, 20 to 5503.0, 23 to 5003.0, 2 to 3200.0, 3 to 2856.0, 1 to 5500.0, 22 to 7504.0)
+            val c1 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.toInt()] ?: 6504.0
+            val c2 = cct[ch.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()] ?: 2856.0
+            var t = 5000.0
+            repeat(20) {
+                val w = ((1 / t - 1 / c2) / (1 / c1 - 1 / c2)).coerceIn(0.0, 1.0)
+                camFromXyz = DoubleArray(9) { w * m1[it] + (1 - w) * m2[it] }
+                val xyz = mul(inv(camFromXyz), neutral)
+                val x = xyz[0] / xyz.sum(); val y = xyz[1] / xyz.sum(); val n = (x - 0.3320) / (0.1858 - y)
+                t = (449 * n * n * n + 3525 * n * n + 6823.3 * n + 5520.33).coerceIn(1500.0, 15000.0)
+            }
+            k = t
+        }
+        val xyzToSrgb = doubleArrayOf(3.2406, -1.5372, -0.4986, -0.9689, 1.8758, 0.0415, 0.0557, -0.2040, 1.0570)
+        val camToScene = mmul(xyzToSrgb, inv(camFromXyz))
+        val luz = neutral?.let { mul(camToScene, it) }?.let { v ->
+            val y = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]; DoubleArray(3) { i -> v[i] / y } }
+        return Colour(camFromXyz, camToScene, luz, k)
     }
 
     /** Phone held upright (the app is portrait-only). */

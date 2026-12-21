@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "app/src/main/assets"
 HEADER = "#version 430\n"   # the phone prepends "#version 310 es" + precisions; bodies are shared
 LEVELS = 7
+LAB_MAX = 6.0   # limit of the lab correction per layer (2.6 stops)
 MARGIN = 4   # texels kept outside the frame on every pyramid level (down.comp)
 PAD = 768   # exact halo: kernel support (level 7 = 128 px, weight ~2 %), well inside
 
@@ -70,25 +71,39 @@ def noise_weights(s):
     return [x * (12 / v) ** 0.25 for x in w]
 
 
+def lab_gain(fm, lab, luz):
+    """The lab's colour correction, as exposure per layer: what brings a grey under light `luz` to where the film's own
+    light puts it. Green stays put, so brightness doesn't move. auto = the light the phone measured (none: untouched).
+    Clamped: under sodium the blue layer sees almost nothing and no lab could bring it back either. = Bench.labGain"""
+    luz = {"auto": luz, "dia": fm["luz_dia"], "noche": fm["luz_noche"]}[lab]
+    if luz is None:
+        return np.ones(3)
+    M = np.array(fm["layer_matrix"]).reshape(3, 3)
+    g = (M @ fm["luz_ref"]) / np.maximum(M @ luz, 1e-4)
+    return np.clip(g / g[1], 1 / LAB_MAX, LAB_MAX)
+
+
 def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
-           debug=None, shaders=None, ev=0.0, color=0.0, halo_size=1.0):
+           debug=None, shaders=None, ev=0.0, color=0.0, halo_size=1.0, lab="auto", folder=None):
     """ev, color, halo_size (+ halo, grain): the user's 5 controls, as Recipe in Bench.kt."""
+    """lab: auto | dia | noche, see lab_gain. folder: where <name>.u16 + .json are (samples/ by default)."""
     """shaders: {name: GLSL body} to try a variant of a pass without touching the app's shaders."""
     """density: write layer densities (float) instead of the print, to measure grain.
     crop: (x, y, w, h), the crystal pass only runs there and only that part is returned.
     scene: (h, w, 3) scene-linear array instead of a photo (synthetic wedges); `name` is then ignored."""
     ctx = moderngl.create_standalone_context(require=430)
     fdt = "f4" if "fp32" in exact else "f2"
+    folder = Path(folder or ROOT / "samples")
     if scene is None:
-        meta = json.loads((ROOT / "samples" / f"{name}.json").read_text())
-        raw = (ROOT / "samples" / f"{name}.u16").read_bytes()
+        meta = json.loads((folder / f"{name}.json").read_text())
+        raw = (folder / f"{name}.u16").read_bytes()
     else:
         meta = dict(width=scene.shape[1], height=scene.shape[0], cfa=[1, 0, 2, 1], black=[0] * 4, white=1,
                     cam_to_scene=list(np.eye(3).ravel()), frame_mm=scene.shape[1] * 36 / 4080)  # 12 MP pixel pitch
         raw = np.zeros(scene.shape[:2], np.uint16).tobytes()
     w, h = meta["width"], meta["height"]
     short_ratio = meta.get("short_ratio", 0.0)
-    short_path = ROOT / "samples" / f"{name}.short.u16"
+    short_path = folder / f"{name}.short.u16"
     short = short_path.read_bytes() if scene is None and short_ratio > 0 and short_path.exists() else None
 
     um_per_px = meta.get("frame_mm", 36.0) * 1000.0 / w
@@ -217,7 +232,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
             setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
             setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
-            setu(p, "uLayerGain", (2.0 ** (0.5 * color), 1.0, 2.0 ** (-0.5 * color)))
+            setu(p, "uLayerGain", tuple(lab_gain(fm, lab, meta.get("luz_rgb")) * (2.0 ** (0.5 * color), 1.0, 2.0 ** (-0.5 * color))))
             sampler(p, "uCurves", 2, tex_curves); setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"]))
             tex_layers.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
@@ -305,6 +320,7 @@ if __name__ == "__main__":
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--ev", type=float, default=0.0); ap.add_argument("--color", type=float, default=0.0)
     ap.add_argument("--halo-size", type=float, default=1.0)
+    ap.add_argument("--lab", default="auto", choices=("auto", "dia", "noche"))
     ap.add_argument("--exacto", default="", help="coma: " + ",".join(EXACT))
     ap.add_argument("--recorte", default="", help="x,y,ancho,alto")
     a = ap.parse_args()
@@ -312,7 +328,7 @@ if __name__ == "__main__":
     assert all(x in EXACT for x in ex), ex
     crop = tuple(int(v) for v in a.recorte.split(",")) if a.recorte else None
     img, med = render(a.foto, a.film, a.halo, a.grain, a.runs, exact=ex, crop=crop, ev=a.ev, color=a.color,
-                      halo_size=a.halo_size)
+                      halo_size=a.halo_size, lab=a.lab)
     Image.fromarray(img).save(a.out, quality=92)
     for k, v in med.items():
         print(f"  {k:24s} {v:7.1f} ms")

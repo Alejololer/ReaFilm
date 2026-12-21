@@ -27,13 +27,17 @@ import kotlin.math.pow
 /** What the user chose for one photo: film + the 5 controls, all at "like the real film" by default.
  *  Same keys as tools/pcrender.py --receta: the PC link sends exactly this. */
 data class Recipe(val film: String = "portra400", val ev: Float = 0f, val color: Float = 0f,
-                  val halo: Float = 1f, val haloSize: Float = 1f, val grain: Float = 1f) {
+                  val halo: Float = 1f, val haloSize: Float = 1f, val grain: Float = 1f,
+                  val lab: String = "auto") {   // auto | dia | noche: the light the lab balances for, see Bench.labGain
     fun toJson() = JSONObject().put("film", film).put("ev", ev.toDouble()).put("color", color.toDouble())
         .put("halo", halo.toDouble()).put("halo_size", haloSize.toDouble()).put("grain", grain.toDouble())
+        .put("lab", lab)
     companion object {
         fun fromJson(o: JSONObject) = Recipe(o.optString("film", "portra400"), o.optDouble("ev", 0.0).toFloat(),
             o.optDouble("color", 0.0).toFloat(), o.optDouble("halo", 1.0).toFloat(),
-            o.optDouble("halo_size", 1.0).toFloat(), o.optDouble("grain", 1.0).toFloat())
+            o.optDouble("halo_size", 1.0).toFloat(), o.optDouble("grain", 1.0).toFloat(),
+            o.optString("lab").takeIf { it in LABS } ?: "auto")
+        val LABS = listOf("auto", "dia", "noche")
     }
 }
 
@@ -223,7 +227,8 @@ class Bench(private val ctx: Context) {
                 glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
                 glUniform1f(loc(pFinish, "uHaloStrength"), halo)
                 // colour slider -1..1 = up to half a stop more red and less blue (about a CC30 filter), or the reverse
-                glUniform3f(loc(pFinish, "uLayerGain"), 2f.pow(0.5f * recipe.color), 1f, 2f.pow(-0.5f * recipe.color))
+                val lg = labGain(fm, recipe.lab, meta.optJSONArray("luz_rgb")?.let { a -> DoubleArray(3) { a.getDouble(it) } })
+                glUniform3f(loc(pFinish, "uLayerGain"), lg[0] * 2f.pow(0.5f * recipe.color), lg[1], lg[2] * 2f.pow(-0.5f * recipe.color))
                 glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
                 sampler(pFinish, "uCurves", 2, texCurves)
                 glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
@@ -380,6 +385,18 @@ class Bench(private val ctx: Context) {
     }
 
     companion object {
+        /** The lab's colour correction, as exposure per layer: brings a grey under light [luz] (scene RGB) to where the
+         *  film's own light puts it. auto = the light the phone measured (null: untouched). = pcrender.lab_gain */
+        fun labGain(fm: JSONObject, lab: String, luz: DoubleArray?): FloatArray {
+            fun v(k: String) = fm.getJSONArray(k).let { a -> DoubleArray(3) { a.getDouble(it) } }
+            val l = when (lab) { "dia" -> v("luz_dia"); "noche" -> v("luz_noche"); else -> luz } ?: return floatArrayOf(1f, 1f, 1f)
+            val r = layers(fm, v("luz_ref")); val e = layers(fm, l)
+            val g = DoubleArray(3) { r[it] / maxOf(e[it], 1e-4) }
+            return FloatArray(3) { (g[it] / g[1]).coerceIn(1 / LAB_MAX, LAB_MAX).toFloat() }
+        }
+        fun layers(fm: JSONObject, rgb: DoubleArray) = fm.getJSONArray("layer_matrix").let { m ->
+            DoubleArray(3) { i -> (0..2).sumOf { m.getDouble(3 * i + it) * rgb[it] } } }
+        const val LAB_MAX = 6.0   // = pcrender.py
         /** (Gaussian σ = s px ⊗ triangle [-1, 1]) at offset k: a dye cloud integrated over its crystal's cell and the
          *  pixel it lands on, the crystals' image blur in expectation (same as tools/pcrender.py gtri). */
         fun gtri(k: Double, s: Double): Double {
