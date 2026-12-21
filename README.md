@@ -34,6 +34,8 @@ Abre `ReaFilm-PC.bat`, escanea el QR con la cámara normal del teléfono y toca 
 
 Los shaders de `app/src/main/assets/shaders` son los mismos en el teléfono y en la PC. [PLAN.md](PLAN.md) explica el diseño, [CAMBIOS.md](CAMBIOS.md) registra cada ajuste de imagen con su medición y [COMPARACION.md](COMPARACION.md) lo compara con película real y con spektrafilm, incluido lo que todavía falla.
 
-## Créditos
+## Licencia y créditos
+
+Código bajo [GPL-3.0](LICENSE).
 
 Perfiles de película: [spektrafilm](https://github.com/andreavolpato/spektrafilm), de Andrea Volpato, CC BY-SA 4.0. Los datos horneados en `app/src/main/assets/films` derivan de ellos y conservan esa licencia.

@@ -61,7 +61,7 @@ def develop(dng, corta, receta, exacto):
 
 
 class Handler(BaseHTTPRequestHandler):
-    timeout = 60   # a stalled phone must not block the queue
+    timeout = 4   # browsers open spare connections and say nothing: they must not block the queue
     token = ""
 
     def answer(self, code, body, kind="text/plain; charset=utf-8"):
@@ -94,6 +94,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.path != "/render" or not 0 <= short < n <= MAX:
                 raise ValueError("petición no válida")
             receta = json.loads(self.headers["X-Receta"])
+            self.connection.settimeout(60)   # a photo over slow Wi-Fi
             body = self.rfile.read(n)
             if len(body) != n:
                 raise ValueError("la foto llegó incompleta")

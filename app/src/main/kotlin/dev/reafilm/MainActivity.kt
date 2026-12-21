@@ -137,6 +137,9 @@ class MainActivity : Activity() {
         super.onCreate(state)
         if (intent.hasExtra("input") || intent.hasExtra("mode")) return runAdb()
         actionBar?.hide()
+        // Android 16+ no longer calls onBackPressed by itself
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { onBackPressed() }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
