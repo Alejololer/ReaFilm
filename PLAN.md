@@ -317,6 +317,7 @@ Cada fase termina con algo medible.
 | **2. Películas reales** ✅ | Datos espectrales y curvas de spektrafilm → LUTs horneadas en Kotlin. El catálogo de 7 películas con sus presets de fábrica. Referencia: los mismos DNG procesados con spektrafilm en la PC | Tungsteno 800 sale azul de día y con halos rojos de noche |
 | **2b. Prueba justa: ¿vale la pena vs un filtro?** ✅ | Ver protocolo abajo (incluye benchmark contra película real) | Conclusión escrita: dónde gana la simulación, dónde empata, qué tanto se parece a la película real y si vale su complejidad |
 | **3. App** ✅ (21-12; con vistas de Android, no Compose, para no sumar dependencias) | Mockup de las 3 pantallas → Compose. Cámara Camera2 RAW con visor en vivo, selector de rollos con ejemplos, 5 controles, Mis presets, galería, export | Disparas y ves la foto revelada en el teléfono sin PC |
+| **3b. Laboratorio: Automático / Día / Noche** | Ver abajo | Tungsteno 800 de día sale neutro en Automático y azul en Día→Noche; Retrato 400 con bombillos sale neutro en Automático; la detección acierta en las 27 fotos de prueba |
 | **4. Enlace PC** | `server/` con los mismos shaders, QR + token, receta JSON, calidad `alta`, lotes | Un lote de 50 DNG revelado en la PC desde el teléfono |
 | **5. Compartir** | Prueba en 2–3 teléfonos de amigos (gamas distintas) con la pantalla Diagnóstico, modo sin RAW, APK de release firmado, chequeo de versión, repositorio público GPL | Un amigo instala el APK y revela una foto sin ayuda |
 | **6. Modo Extra Pro** (en parte: **Cristal β** en el teléfono con su aviso, ~60–72 s; en la PC `pcrender.py --exacto fp32,halo,cristal`. Falta: halo exacto y fp32 en el teléfono, y Extra Pro en la PC desde la app, que necesita la Fase 4) | Un selector de calidad con 3 opciones: **Rápido** (por defecto, con los atajos de la tabla de arriba), **Extra Pro en el teléfono** y **Extra Pro en la PC**. Extra Pro apaga *todos* los atajos aunque su impacto sea mínimo: halo con kernel exacto (FFT) en vez de pirámide, física espectral directa o LUT 65³, grano con muestreo de Poisson o modo cristal, fusión HDR con alineación, fp32 en vez de fp16, color a resolución completa. Cada atajo de [CAMBIOS.md](CAMBIOS.md) dice cuál es su versión exacta. La app avisa del tiempo y la batería que cuesta en el teléfono | Cada atajo tiene su versión exacta seleccionable, y hay tiempos medidos en el teléfono y en la PC. Va después de que el modo Rápido ya dé muy buenas fotos |
@@ -387,6 +388,48 @@ Pregunta aparte de la del filtro: ¿la simulación se parece a la película de v
 | General | Si te la mostraran sin contexto, ¿creerías que es de rollo? ¿Qué la delata? |
 
 **3. Quién hace qué.** La IA prepara el material (recortes, orden aleatorio, registro de respuestas) y solo mide lo que se puede medir de forma confiable en nuestras propias imágenes: tiempo por foto, % de píxeles quemados, radio e intensidad del halo con halo 0 contra 1, varianza del grano por nivel de tono, bordes dobles del bracket. La IA no decide si algo se parece a la película ni si se ve mejor.
+
+### Fase 3b: Laboratorio (Automático / Día / Noche)
+
+**Por qué.** El par real de CineStill (COMPARACION.md 2b) mostró que el escaneo real sale cálido de día y el nuestro azul. No es error de película: el laboratorio de verdad corrige el color de cada foto a la luz de la escena, y nosotros siempre corregimos a la luz para la que se hizo la película (bombillo para Tungsteno 800, día para las demás). Por eso Tungsteno 800 solo sirve de noche y Retrato 400 sale naranja con bombillos.
+
+**Qué ve el usuario.** Un selector **LAB** con 3 opciones, en la ficha de la película y en AJUSTAR:
+- **Automático** (por defecto): el laboratorio equilibra el gris para la luz que midió el teléfono. Muestra lo que detectó, p. ej. "Auto · noche, luz cálida ~3800 K".
+- **Día:** equilibra para luz de sol (5500 K). Es lo que hace hoy Retrato 400 siempre.
+- **Noche:** equilibra para bombillo (3200 K). Es lo que hace hoy Tungsteno 800 siempre.
+- Experimentos: Noche con una foto de día la deja azul; Día con una foto de bombillos la deja naranja. Es el "error de laboratorio" a propósito.
+
+**Qué mide la detección.** Para el color no importa si es de día o de noche, importa **de qué color es la luz**. Hay dos datos en cada foto:
+- **Color de la luz:** el `AsShotNeutral` del DNG (el balance de blancos que eligió el propio teléfono), pasado a K como ya hace `dng2bayer.py`. Es lo que usa Automático.
+- **Brillo de la escena:** EV100 = log2(1,8² / t) − log2(ISO/100). Solo sirve para el letrero (día / interior / noche), no para el color.
+
+Prueba con las 27 fotos (21-12):
+
+| Escena | Fotos | Luz medida | EV100 |
+|---|---|---|---|
+| Día exterior (sol o nublado) | 111111–111202, 140639, 140725 | 4380–5140 K | 12,2–15,7 |
+| Atardecer | 181045–182331 | 5640–7280 K | 5,2–8,4 |
+| Noche, calle | 183135–185817, 202437–202505 | 3710–5350 K | 1,8–3,7 |
+| Interior con bombillos | 191618, 202422 | 3020–3120 K | 5,2–5,9 |
+| Oficina (LED/fluorescente) | 140448, 140600 | 4300–4400 K | 7,0–7,4 |
+
+- El EV separa sin error día (≥ 12) de noche (≤ 4); en medio quedan atardecer e interiores. Letrero: ≥ 10 "día", ≤ 5 "noche", en medio "interior/atardecer".
+- La luz medida es la del teléfono, que deja algo de calidez a propósito (calle de noche 3700–4000 K, aunque el sodio real está en ~2000 K). Así Automático hereda su gusto: corrige casi todo, no todo. Es lo que hace un escáner.
+- **Ojo:** luz mezclada (ventana + bombillo) da un valor intermedio; ahí Día o Noche a mano.
+
+**Cómo se hace (sin tocar shaders).** El laboratorio es una ganancia por capa, igual que el control de color, y se aplica en el mismo lugar (`uLayerGain`, después del halo, así no mueve dónde empieza el halo):
+- `ganancia_capa = (M · gris_ref) / (M · gris_luz)`, normalizada en verde. `M` es la matriz de capas de la película; `gris_ref`, el gris bajo la luz de referencia de la película; `gris_luz`, el gris bajo la luz elegida (medida, 5500 K o 3200 K), en RGB de escena.
+- `bakefilm.py` hornea en el JSON de cada película `gris_ref`, `gris_dia` y `gris_noche`. La foto lleva `luz_rgb` (AsShotNeutral en RGB de escena) y `ev100` en su JSON (`dng2bayer.py` y el JSON que arma el teléfono).
+- `Recipe` suma `lab: auto | dia | noche`. Lo mismo en `pcrender.py`; el enlace con la PC lo manda en la receta.
+- ponytail: es corrección en la exposición del negativo, no luces de copiadora en el papel, así que no reproduce el cruce de curvas (sombras y luces con tintes distintos) que deja una corrección fuerte en un laboratorio real. Si se nota, pasarla a la copia.
+- El visor aproximado no cambia (ya parte de la imagen equilibrada del teléfono); el letrero avisa.
+
+**Pruebas antes de darlo por bueno** (con fila en CAMBIOS, commit y push):
+1. Gris de la carta bajo D65 y bajo A: neutro en Automático para las 3 películas base (a\*, b\* dentro de ±2).
+2. Par real de CineStill: con Automático, el color de la pared se acerca al escaneo real (antes azul).
+3. Mis fotos: Retrato 400 en la sala (202422) pasa de naranja a casi neutro; Tungsteno 800 de día (140725) deja de ser azul; de noche en la calle, casi igual que hoy.
+4. Halo: sin cambios en el anillo de las farolas (el laboratorio va después del halo).
+5. Teléfono contra PC: misma imagen (paridad ≤ 1 de media).
 
 ### Fase 7: iOS por sideload
 
