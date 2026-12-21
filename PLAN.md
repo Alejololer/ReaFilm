@@ -428,9 +428,9 @@ Prueba con las 27 fotos (21-12):
 | Tungsteno 800 a 5500 K, sin corregir | −1/−11 | −3/−17 | −3/−21 | −6/−20 | −5/−16 | −5/−5 | −4/+4 |
 | v1: ganancia en exposición | +1/−1 | 0/0 | 0/0 | 0/0 | 0/0 | 0/+1 | −1/+7 |
 | v2: luz de copiadora | 0/−2 | −1/0 | 0/+2 | 0/0 | +1/−6 | −1/+3 | −1/+8 |
-| spektrafilm, Vision3 500T a 5500 K, su copiadora (medio −2/+7) | +1/+1 | +3/+4 | +3/+7 | +2/+7 | +1/+5 | −1/+5 | −2/+3 |
+| spektrafilm, Vision3 500T a 5500 K, con su copiadora de día por defecto, sin neutralizar el gris medio: solo sirve para ver la forma (medio +2/+7) | +1/+1 | +3/+4 | +3/+7 | +2/+7 | +1/+5 | −1/+5 | −2/+3 |
 
-- spektrafilm deja un residual suave (±3–6 alrededor del gris medio). El nuestro sube y baja paso a paso (+2, −6, +3): eso no es física, viene casi seguro de los quiebres de las curvas de balance de gris que hornea `bakefilm.py` (`neutral_balance`), que hoy no se ven porque cada película se usa con su propia luz. **Trabajo extra:** suavizar esas curvas y comparar la escala contra spektrafilm con la misma corrección. Hasta entonces la v2 se ve peor que la v1.
+- spektrafilm deja un residual suave (±3–6 alrededor del gris medio). El nuestro sube y baja paso a paso (+2, −6, +3): eso no es física. **Comprobado (A/B):** horneando Tungsteno 800 sin las curvas de balance de gris (`neutral_balance` en `bakefilm.py`), la diferencia entre la v2 y la película con su propia luz queda suave y chica (±0,4…1,7 en todos los pasos, contra +2,4/−5,9/+3,1 con las curvas). Los quiebres están en esas curvas, que hoy no se ven porque cada película se usa con su propia luz. **Trabajo extra:** que `neutral_balance` dé curvas suaves (ajuste suave en log E en vez de la corrección punto a punto con cortes) y comparar la escala contra spektrafilm a 3200 K con `y/m_filter_shift` para que el gris medio quede neutro. Hasta entonces la v2 se ve peor que la v1.
 
 *2. Luz mezclada: un laboratorio real tampoco la arregla; lo que se automatiza es avisar.*
 - El laboratorio y los escáneres (Frontier, Noritsu) corrigen **una vez por fotograma**. Con ventana y bombillo, la película real queda con dos colores: eso es la película, no un error. Corregir por zonas existe ([Afifi et al., WACV 2022](https://openaccess.thecvf.com/content/WACV2022/html/Afifi_Auto_White-Balance_Correction_for_Mixed-Illuminant_Scenes_WACV_2022_paper.html), una red neuronal que mezcla varios balances por píxel), pero ningún laboratorio de película puede hacerlo. Si algún día se agrega, sería un efecto "imposible", no Automático.
@@ -440,13 +440,13 @@ Prueba con las 27 fotos (21-12):
 |---|---|---|
 | 191618 sala, solo bombillo | 2550–3090 K | 0,28 |
 | 140725, 111111, 111142 día | 4460–5790 K | 0,30–0,36 |
-| 185740 calle, una farola | 4120–5520 K | 0,42 |
+| 185740 calle con farola, 18:57 (¿quedaba cielo de atardecer? por confirmar) | 4120–5520 K | 0,42 |
 | 140600, 140448 oficina (ventana + LED) | 3020–4790 K | 0,52–0,56 |
-| 202422 sala (lámpara + otra luz) | 1950–2930 K | 0,58 |
+| 202422 sala con bombillos (¿hay otra luz? por confirmar) | 1950–2930 K | 0,58 |
 | 184557, 202437, 202450 calle (sodio + LED) | 2710–5760 K | 0,58–0,74 |
 | 182306 atardecer (cielo + farolas) | 6780–12000 K | 0,82 |
 
-- Con umbral 0,5 separa bien estas 12, aunque los colores de los objetos también suben la cifra (un día uniforme ya da 0,30). Hay que confirmarlo con más fotos antes de confiar.
+- Umbral **provisional** 0,5: separa estas 12 según cómo las clasifiqué yo, pero 202422 y 185740 hay que confirmarlas con Alejo, y los colores de los objetos también suben la cifra (un día uniforme ya da 0,30). Hacen falta más fotos con luz conocida antes de confiar. Un error aquí solo cambia el letrero, nunca la imagen.
 - En la app: "Auto · luz mezclada: cálida ~2700 K y fría ~4800 K. Elegí un punto medio; prueba Día o Noche". Las opciones Día y Noche ya son "favorecer la luz fría o la cálida".
 
 **Cómo se hace.**
