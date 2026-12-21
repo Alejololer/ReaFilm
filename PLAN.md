@@ -415,13 +415,45 @@ Prueba con las 27 fotos (21-12):
 
 - El EV separa sin error día (≥ 12) de noche (≤ 4); en medio quedan atardecer e interiores. Letrero: ≥ 10 "día", ≤ 5 "noche", en medio "interior/atardecer".
 - La luz medida es la del teléfono, que deja algo de calidez a propósito (calle de noche 3700–4000 K, aunque el sodio real está en ~2000 K). Así Automático hereda su gusto: corrige casi todo, no todo. Es lo que hace un escáner.
-- **Ojo:** luz mezclada (ventana + bombillo) da un valor intermedio; ahí Día o Noche a mano.
+- **Ojo:** luz mezclada (ventana + bombillo) da un valor intermedio; ver abajo.
 
-**Cómo se hace (sin tocar shaders).** El laboratorio es una ganancia por capa, igual que el control de color, y se aplica en el mismo lugar (`uLayerGain`, después del halo, así no mueve dónde empieza el halo):
-- `ganancia_capa = (M · gris_ref) / (M · gris_luz)`, normalizada en verde. `M` es la matriz de capas de la película; `gris_ref`, el gris bajo la luz de referencia de la película; `gris_luz`, el gris bajo la luz elegida (medida, 5500 K o 3200 K), en RGB de escena.
-- `bakefilm.py` hornea en el JSON de cada película `gris_ref`, `gris_dia` y `gris_noche`. La foto lleva `luz_rgb` (AsShotNeutral en RGB de escena) y `ev100` en su JSON (`dng2bayer.py` y el JSON que arma el teléfono).
+**Las dos limitaciones, investigadas (21-12).**
+
+*1. Corrección como la de un laboratorio real: sí se puede, y se hace.* El laboratorio no toca el negativo: corrige al copiar, con la luz de la copiadora (filtros C, M, Y de la ampliadora). spektrafilm lo modela así (`color_enlarger`, valores CC). Como el papel solo "ve" el negativo a través de sus densidades, cambiar la luz de la copiadora equivale exactamente a restar una densidad fija por capa antes de la tabla de copia. Es una línea en `develop.comp` y `crystal.comp` (`d -= uLab`), sin costo medible.
+- Diferencia con la v1 del plan (ganancia en la exposición, antes de la curva): la v1 deja una escala de grises perfecta (0 de tinte en todos los pasos); la corrección en la copia deja el gris medio neutro y sombras y luces con un tinte residual, como el laboratorio real.
+- Prueba con una escala de grises de −3 a +3 pasos (a\*/b\*, ideal 0/0):
+
+| | −3 | −2 | −1 | 0 | +1 | +2 | +3 |
+|---|---|---|---|---|---|---|---|
+| Tungsteno 800 a 5500 K, sin corregir | −1/−11 | −3/−17 | −3/−21 | −6/−20 | −5/−16 | −5/−5 | −4/+4 |
+| v1: ganancia en exposición | +1/−1 | 0/0 | 0/0 | 0/0 | 0/0 | 0/+1 | −1/+7 |
+| v2: luz de copiadora | 0/−2 | −1/0 | 0/+2 | 0/0 | +1/−6 | −1/+3 | −1/+8 |
+| spektrafilm, Vision3 500T a 5500 K, su copiadora (medio −2/+7) | +1/+1 | +3/+4 | +3/+7 | +2/+7 | +1/+5 | −1/+5 | −2/+3 |
+
+- spektrafilm deja un residual suave (±3–6 alrededor del gris medio). El nuestro sube y baja paso a paso (+2, −6, +3): eso no es física, viene casi seguro de los quiebres de las curvas de balance de gris que hornea `bakefilm.py` (`neutral_balance`), que hoy no se ven porque cada película se usa con su propia luz. **Trabajo extra:** suavizar esas curvas y comparar la escala contra spektrafilm con la misma corrección. Hasta entonces la v2 se ve peor que la v1.
+
+*2. Luz mezclada: un laboratorio real tampoco la arregla; lo que se automatiza es avisar.*
+- El laboratorio y los escáneres (Frontier, Noritsu) corrigen **una vez por fotograma**. Con ventana y bombillo, la película real queda con dos colores: eso es la película, no un error. Corregir por zonas existe ([Afifi et al., WACV 2022](https://openaccess.thecvf.com/content/WACV2022/html/Afifi_Auto_White-Balance_Correction_for_Mixed-Illuminant_Scenes_WACV_2022_paper.html), una red neuronal que mezcla varios balances por píxel), pero ningún laboratorio de película puede hacerlo. Si algún día se agrega, sería un efecto "imposible", no Automático.
+- Lo que sí: **detectar** la luz mezclada y decirlo. Prueba con 12 fotos: color de la luz por zona (48 zonas, píxeles claros), dispersión entre zonas en log2 de K:
+
+| Foto | Luz | Dispersión |
+|---|---|---|
+| 191618 sala, solo bombillo | 2550–3090 K | 0,28 |
+| 140725, 111111, 111142 día | 4460–5790 K | 0,30–0,36 |
+| 185740 calle, una farola | 4120–5520 K | 0,42 |
+| 140600, 140448 oficina (ventana + LED) | 3020–4790 K | 0,52–0,56 |
+| 202422 sala (lámpara + otra luz) | 1950–2930 K | 0,58 |
+| 184557, 202437, 202450 calle (sodio + LED) | 2710–5760 K | 0,58–0,74 |
+| 182306 atardecer (cielo + farolas) | 6780–12000 K | 0,82 |
+
+- Con umbral 0,5 separa bien estas 12, aunque los colores de los objetos también suben la cifra (un día uniforme ya da 0,30). Hay que confirmarlo con más fotos antes de confiar.
+- En la app: "Auto · luz mezclada: cálida ~2700 K y fría ~4800 K. Elegí un punto medio; prueba Día o Noche". Las opciones Día y Noche ya son "favorecer la luz fría o la cálida".
+
+**Cómo se hace.**
+- La foto lleva `luz_rgb` (AsShotNeutral en RGB de escena), `ev100` y `luz_mezcla` (la dispersión) en su JSON (`dng2bayer.py` y el JSON que arma el teléfono).
+- `bakefilm.py` hornea `gris_ref`, `gris_dia` y `gris_noche` por película.
 - `Recipe` suma `lab: auto | dia | noche`. Lo mismo en `pcrender.py`; el enlace con la PC lo manda en la receta.
-- ponytail: es corrección en la exposición del negativo, no luces de copiadora en el papel, así que no reproduce el cruce de curvas (sombras y luces con tintes distintos) que deja una corrección fuerte en un laboratorio real. Si se nota, pasarla a la copia.
+- Corrección: **v2, luz de copiadora** (densidad por capa antes de la tabla de copia), después de suavizar las curvas. Si eso se complica, v1 (ganancia en exposición, sin residual) como paso intermedio.
 - El visor aproximado no cambia (ya parte de la imagen equilibrada del teléfono); el letrero avisa.
 
 **Pruebas antes de darlo por bueno** (con fila en CAMBIOS, commit y push):
