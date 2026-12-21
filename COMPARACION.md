@@ -45,6 +45,29 @@ Medidas de antes que siguen valiendo (ver [CAMBIOS.md](CAMBIOS.md)):
 - **Halo de CineStill:** rojo menos verde alrededor de las farolas, +36 a +79 niveles en las referencias reales. Nuestro halo se calibró contra eso (×7, rodilla 2×).
 - **Grano:** sale de la granularidad RMS de las hojas técnicas de Kodak. Es la parte más medible y la que menos depende del escaneo.
 
+## 2b. El único par público RAW + película de la misma escena (21-12)
+
+**¿Existe un estudio con RAW descargable y la película de la misma escena?** Casi no:
+- **EPFL, [arXiv 2411.15967](https://arxiv.org/abs/2411.15967)** ("CNNs for Style Transfer of Digital to Film Photography"): 41 pares Sony A7 + Nikon F3 con **CineStill 800T**, mismo trípode. Dicen que publican el dataset, pero en su repositorio ([sillystill](https://github.com/mikasenghaas/sillystill)) el enlace dice "aún no disponible". Solo hay **un par** en el repo: `table_cafe_digital.ARW` + `table_cafe_film.JPG` (32 MB, sin licencia: queda solo local en `samples/pares/`, nunca en el repo ni en el APK).
+- [DigitalFilm_dataset](https://huggingface.co/datasets/Richards-Sheehy-sudo/DigitalFilm_dataset) (Hugging Face): fotos de película **sin pareja** y sin RAW (para CycleGAN). No sirve.
+- Para Portra, Gold, Phoenix, Purple, Redscale y B/N no hay pares públicos.
+
+**Resultado con el par (Tungsteno 800 contra CineStill 800T real, mismo brillo):**
+- **Halo: falla clara.** Con sol, nuestro revelado pone bandas naranjas gruesas alrededor de todo borde iluminado (mesa, sillas), con una línea oscura entre el objeto y el resplandor. La película real **no muestra halo visible** en esos mismos bordes. Medido como rojo menos verde junto a los bordes brillantes, contra el mismo revelado con halo 0: **+16,5 niveles** nuestro.
+- **Color:** no se puede comparar con este par. El laboratorio equilibró el escaneo (CineStill de día sale azul sin corrección y este escaneo es cálido), y los autores solo igualaron el brillo.
+
+**Intento de arreglo (umbral del halo, la rodilla 2×), sin éxito.** Medido igual de día (par) y de noche (farolas de 202450, 185740, 185817), halo agregado contra halo 0:
+
+| Variante | Bordes con sol (debería ser ~0) | Anillo de farolas (hoy +26…+27, queremos que quede) | Tinte lejos de las luces |
+|---|---|---|---|
+| Actual (fuerza 1, rodilla 2×) | +16,5 | +26,2…+27,2 | +0,3…+1,7 |
+| Rodilla 4× | +8,2 | +9,7…+13,7 | ≤ +0,2 |
+| Rodilla 8× | +2,9 | +1,5…+6,6 | 0 |
+| Rodilla 16× | +0,5 | 0…+2,5 | 0 |
+| Fuerza 0,5 | +12,2 | +18,7…+20,8 | ≤ +1,0 |
+
+El halo del sol y el de las farolas bajan juntos (siempre ~0,6 a 1): ningún umbral ni fuerza separa uno del otro. **Causa:** el ×7 se calibró con farolas que el RAW del teléfono recorta (10 bits); al perder cuánto más brillan realmente, la farola y una mesa al sol se ven parecidas al motor. **Arreglo de verdad (más grande, no ahora):** recuperar la energía real de las luces recortadas (más disparos cortos en el bracket, o reconstruir el núcleo recortado) y volver a la fuerza física sin ×7. Mientras tanto, con sol, bajar el control Halo en Tungsteno 800 y Fénix 200.
+
 ## 3. Películas sin referencia todavía
 
 Hay que bajar fotos reales (3–5 por película, de autores distintos). Fuentes encontradas:
