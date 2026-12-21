@@ -17,6 +17,7 @@ import android.opengl.GLES30.*
 import android.opengl.GLES31.*
 import org.json.JSONObject
 import java.io.File
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
@@ -289,14 +290,7 @@ class Bench(private val ctx: Context) {
         val upright = if (rotation % 360 == 0) bmp
             else Bitmap.createBitmap(bmp, 0, 0, w, h, Matrix().apply { postRotate(rotation.toFloat()) }, false).also { bmp.recycle() }
         if (publish) {
-            val cr = ctx.contentResolver
-            val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, "ReaFilm_${name.removePrefix("foto_")}_$film${if (crystal) "_cristal" else ""}.jpg")
-                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ReaFilm")
-            })!!
-            cr.openOutputStream(uri)!!.use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-            published = uri
+            published = publish(ctx, name, film + if (crystal) "_cristal" else "") { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         } else File(dir, "$name.out.jpg").outputStream().use { upright.compress(Bitmap.CompressFormat.JPEG, 92, it) }
         upright.recycle()
         val jpegMs = (System.nanoTime() - t0) / 1e6
@@ -385,6 +379,17 @@ class Bench(private val ctx: Context) {
     }
 
     companion object {
+        /** A new JPEG in the phone's gallery (Pictures/ReaFilm). */
+        fun publish(ctx: Context, name: String, suffix: String, write: (OutputStream) -> Unit): Uri {
+            val cr = ctx.contentResolver
+            val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "ReaFilm_${name.removePrefix("foto_")}_$suffix.jpg")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ReaFilm")
+            })!!
+            cr.openOutputStream(uri)!!.use(write)
+            return uri
+        }
         /** The lab's colour correction, as exposure per layer: brings a grey under light [luz] (scene RGB) to where the
          *  film's own light puts it. auto = the light the phone measured (null: untouched). = pcrender.lab_gain */
         fun labGain(fm: JSONObject, lab: String, luz: DoubleArray?): FloatArray {

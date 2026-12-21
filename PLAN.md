@@ -216,7 +216,7 @@ ReaFilm/
   engine/    Kotlin JVM puro: presets JSON, datos espectrales, horneado de LUTs, lector DNG
   shaders/   GLSL compartido (cabecera #version distinta para GLES 3.1 y GL 4.3)
   app/       Android (Kotlin + Compose): Camera2 RAW, vista previa, export, cola local
-  server/    Kotlin JVM en la PC: HTTP (com.sun.net.httpserver, stdlib) + OpenGL headless (LWJGL)
+  tools/servidor.py   en la PC: HTTP de la librería estándar de Python + pcrender.py (cambió: no hizo falta Kotlin ni LWJGL)
 ```
 
 - **Un motor, dos lugares.** `engine/` + `shaders/` se usan tal cual en el teléfono y en la PC. Así "procesar en PC" y "procesar en el teléfono" dan la misma imagen. Prueba de oro: mismo DNG + mismo preset → misma salida dentro de una tolerancia (PSNR > 45 dB).
@@ -283,7 +283,7 @@ La receta lleva la película completa (no solo su nombre), así que las películ
 
 La prueba de oro (PC = teléfono) compara solo `estandar`.
 
-API: `POST /render` (multipart: DNG + receta → imagen), `POST /batch` (varios DNG + receta → id), `GET /jobs/{id}`. Token obligatorio en cada llamada; sin token, 401.
+API: `POST /render` (los 2 DNG + la receta en cabeceras → JPEG) y `GET /ping`. El lote es el teléfono mandando una foto tras otra. Token obligatorio en cada llamada; sin token, 401. La PC no guarda nada.
 
 `adb reverse` (por cable) queda solo para desarrollo. Tailscale, opcional para fuera de casa.
 
@@ -318,7 +318,7 @@ Cada fase termina con algo medible.
 | **2b. Prueba justa: ¿vale la pena vs un filtro?** ✅ | Ver protocolo abajo (incluye benchmark contra película real) | Conclusión escrita: dónde gana la simulación, dónde empata, qué tanto se parece a la película real y si vale su complejidad |
 | **3. App** ✅ (21-12; con vistas de Android, no Compose, para no sumar dependencias) | Mockup de las 3 pantallas → Compose. Cámara Camera2 RAW con visor en vivo, selector de rollos con ejemplos, 5 controles, Mis presets, galería, export | Disparas y ves la foto revelada en el teléfono sin PC |
 | **3b. Laboratorio: Automático / Día / Noche** ✅ (21-12, corrección en la exposición; quedan para después la luz de copiadora y el aviso de luz mezclada) | Ver abajo | Tungsteno 800 de día sale neutro en Automático y azul en Día→Noche; Retrato 400 con bombillos sale neutro en Automático; la detección acierta en las 27 fotos de prueba |
-| **4. Enlace PC** | `server/` con los mismos shaders, QR + token, receta JSON, calidad `alta`, lotes | Un lote de 50 DNG revelado en la PC desde el teléfono |
+| **4. Enlace PC** ✅ (21-12, `tools/servidor.py` + `PcLink.kt`; probado por USB, falta probar el Wi-Fi) | `server/` con los mismos shaders, QR + token, receta JSON, calidad `alta`, lotes | Un lote de 50 DNG revelado en la PC desde el teléfono |
 | **5. Compartir** | Prueba en 2–3 teléfonos de amigos (gamas distintas) con la pantalla Diagnóstico, modo sin RAW, APK de release firmado, chequeo de versión, repositorio público GPL | Un amigo instala el APK y revela una foto sin ayuda |
 | **6. Modo Extra Pro** (en parte: **Cristal β** en el teléfono con su aviso, ~60–72 s; en la PC `pcrender.py --exacto fp32,halo,cristal`. Falta: halo exacto y fp32 en el teléfono, y Extra Pro en la PC desde la app, que necesita la Fase 4) | Un selector de calidad con 3 opciones: **Rápido** (por defecto, con los atajos de la tabla de arriba), **Extra Pro en el teléfono** y **Extra Pro en la PC**. Extra Pro apaga *todos* los atajos aunque su impacto sea mínimo: halo con kernel exacto (FFT) en vez de pirámide, física espectral directa o LUT 65³, grano con muestreo de Poisson o modo cristal, fusión HDR con alineación, fp32 en vez de fp16, color a resolución completa. Cada atajo de [CAMBIOS.md](CAMBIOS.md) dice cuál es su versión exacta. La app avisa del tiempo y la batería que cuesta en el teléfono | Cada atajo tiene su versión exacta seleccionable, y hay tiempos medidos en el teléfono y en la PC. Va después de que el modo Rápido ya dé muy buenas fotos |
 | **6b. Extras** | Laboratorio (parámetros físicos), modo cristal para recortes | Opcional |

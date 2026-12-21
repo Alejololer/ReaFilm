@@ -35,6 +35,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -112,9 +113,12 @@ class MainActivity : Activity() {
         get() = prefs.getString("recipe", null)?.let { Recipe.fromJson(JSONObject(it)) }
             ?: Recipe(prefs.getString("film", "vision500t")!!)
         set(v) = prefs.edit().putString("recipe", v.toJson().toString()).apply()
-    private var crystal: Boolean
-        get() = prefs.getBoolean("crystal", false)
-        set(v) = prefs.edit().putBoolean("crystal", v).apply()
+    /** How each shot is developed: rapido, cristal (Extra Pro on the phone), pc (Extra Pro on the PC). */
+    private var mode: String
+        get() = prefs.getString("mode", null) ?: if (prefs.getBoolean("crystal", false)) "cristal" else "rapido"
+        set(v) = prefs.edit().putString("mode", v).apply()
+    private val pc by lazy { PcLink(prefs) }
+    @Volatile private var batchStop = false
     private var roll: Int
         get() = prefs.getInt("roll", 0)
         set(v) = prefs.edit().putInt("roll", v).apply()
@@ -137,6 +141,35 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
         else showCamera()
+        offerPair(intent)
+    }
+
+    override fun onNewIntent(i: Intent) { super.onNewIntent(i); offerPair(i) }
+
+    /** The PC's QR (or its USB cable) opened the app with a reafilm:// link. */
+    private fun offerPair(i: Intent) {
+        if (i.data == null) return
+        val p = PcLink.parse(i.data); i.data = null
+        if (p == null) { AlertDialog.Builder(this).setMessage("Ese código no es de una PC de tu red.").setPositiveButton("OK", null).show(); return }
+        val cable = p.first.startsWith("127.")
+        AlertDialog.Builder(this).setTitle("¿Conectar con esta PC?")
+            .setMessage("${if (cable) "Por cable USB" else "Dirección: ${p.first}"}\n\nReaFilm le enviará las fotos RAW que pidas revelar ahí. " +
+                "Acepta solo si acabas de abrir ReaFilm en tu PC.")
+            .setPositiveButton("Conectar") { _, _ -> pc.pair(p); testPc() }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
+
+    private fun testPc() = Thread {
+        toast(try { "Conectada: ${pc.ping()}" } catch (e: Exception) { "No responde la PC: ${e.message}" })
+    }.start()
+
+    /** Rotation saved with the shot (90 = phone upright). */
+    private fun rotationOf(name: String) = File(dir, "$name.recipe.json").takeIf { it.exists() }?.let { JSONObject(it.readText()).optInt("rotation", 90) } ?: 90
+
+    private fun onPc(name: String, r: Recipe, rot: Int, exact: Boolean): Uri {
+        val jpg = pc.develop(dir, name, r, rot, exact)
+        return Bench.publish(this, name, "${r.film}_pc${if (exact) "_extrapro" else ""}") { it.write(jpg) }
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<String>, res: IntArray) {
@@ -233,7 +266,11 @@ class MainActivity : Activity() {
     // ---------------------------------------------------------------- Cámara
 
     private fun showCamera() {
-        val c = cap ?: Capture(this).also { cap = it }
+        val c = cap ?: try { Capture(this).also { cap = it } } catch (e: Exception) {   // no back camera with RAW
+            Log.e(TAG, "sin RAW", e)
+            return screen(label("Este teléfono no deja a las apps usar el RAW de la cámara, y ReaFilm revela desde el RAW.\n\n" +
+                "Por ahora no puede funcionar aquí.", 15f))
+        }
         onCamera = true
         val root = FrameLayout(this)
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -351,21 +388,24 @@ class MainActivity : Activity() {
         shutter.setOnClickListener {
             shutter.isEnabled = false; sheet.visibility = View.GONE
             ObjectAnimator.ofFloat(lever, "rotation", 0f, -35f).setDuration(250).start()   // lever: frame in use
-            val rc = recipe; val cr = crystal
+            val rc = recipe; val md = mode; val cr = md == "cristal"
             val rot = (c.sensorOrientation + deviceDeg) % 360   // back camera: sensor orientation + how the phone is held
             status.visibility = View.VISIBLE
-            status.text = if (cr) "Revelando cristal por cristal… (beta, tarda)" else "Revelando…"
+            status.text = when (md) { "cristal" -> "Revelando cristal por cristal… (beta, tarda)"; "pc" -> "Revelando en la PC…"; else -> "Revelando…" }
             Thread {
                 val name = "foto_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 report {
                     c.shoot(name)
                     val t0 = System.nanoTime()
-                    Bench(this).run(name, 1, rc, rotation = rot, publish = true, crystal = cr)
                     File(dir, "$name.recipe.json").writeText(rc.toJson().put("rotation", rot).toString())
+                    var where = ""
+                    val sent = md == "pc" && try { onPc(name, rc, rot, true); where = " en la PC"; true }
+                        catch (e: Exception) { Log.w(TAG, "PC", e); where = " en el teléfono (la PC no respondió)"; false }
+                    if (!sent) Bench(this).run(name, 1, rc, rotation = rot, publish = true, crystal = cr)
                     // keep the RAWs (dng) for the PC, and the engine's working copies of the last KEEP shots to re-adjust
                     dir.listFiles { f -> f.name.matches(Regex("foto_\\d{8}_\\d{6}\\.u16")) }!!.sortedByDescending { it.name }
                         .drop(KEEP).forEach { f -> f.delete(); File(dir, f.name.replace(".u16", ".short.u16")).delete() }
-                    "Revelada con ${filmName(rc.film)} en %.1f s".format((System.nanoTime() - t0) / 1e9)
+                    "Revelada con ${filmName(rc.film)}$where en %.1f s".format((System.nanoTime() - t0) / 1e9)
                 }
                 runOnUiThread {
                     shutter.isEnabled = true; roll += 1; showCounter(); loadThumb()
@@ -392,14 +432,29 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
 
         section("REVELADO")
-        fun modeText() = if (crystal) "Modo: CRISTAL POR CRISTAL β (lento)" else "Modo: RÁPIDO"
+        val modes = listOf("rapido" to "RÁPIDO", "cristal" to "CRISTAL POR CRISTAL β en el teléfono", "pc" to "EXTRA PRO en la PC")
+        fun modeText() = "Modo: " + modes.first { it.first == mode }.second
         item(modeText()) { tv ->
-            if (!crystal) AlertDialog.Builder(this).setTitle("Cristal por cristal (beta)")
-                .setMessage("Simula cada cristal de plata. Tarda mucho más (un minuto o más por foto), calienta el teléfono " +
-                    "y gasta batería. La diferencia con el modo rápido es mínima.")
-                .setPositiveButton("Activar") { _, _ -> crystal = true; tv.text = modeText() }
-                .setNegativeButton("Cancelar", null).show()
-            else { crystal = false; tv.text = modeText() }
+            AlertDialog.Builder(this).setTitle("Cómo revelar").setItems(modes.map { it.second }.toTypedArray()) { _, i ->
+                val m = modes[i].first
+                fun put() { mode = m; tv.text = modeText() }
+                when {
+                    m == "cristal" -> AlertDialog.Builder(this).setTitle("Cristal por cristal (beta)")
+                        .setMessage("Simula cada cristal de plata. Tarda mucho más (un minuto o más por foto), calienta el teléfono " +
+                            "y gasta batería. La diferencia con el modo rápido es mínima.")
+                        .setPositiveButton("Activar") { _, _ -> put() }.setNegativeButton("Cancelar", null).show()
+                    m == "pc" && pc.host == null -> howToPair()
+                    else -> put()
+                }
+            }.show()
+        }
+
+        section("PC")
+        if (pc.host == null) item("Conectar con mi PC…") { howToPair() }
+        else item("Conectada: ${pc.host!!.let { if (it.startsWith("127.")) "cable USB" else it }}") {
+            AlertDialog.Builder(this).setTitle("PC").setItems(arrayOf("Probar la conexión", "Olvidar esta PC")) { _, i ->
+                if (i == 0) testPc() else { pc.forget(); if (mode == "pc") mode = "rapido"; showSettings() }
+            }.show()
         }
 
         section("ROLLO")
@@ -431,7 +486,53 @@ class MainActivity : Activity() {
         screen(ScrollView(this).apply { addView(col) })
     }
 
+    private fun howToPair() {
+        AlertDialog.Builder(this).setTitle("Conectar con mi PC").setMessage("1. En la PC, abre ReaFilm-PC.\n" +
+            "2. Con el teléfono en el mismo Wi-Fi, escanea el código QR con la cámara normal del teléfono.\n" +
+            "3. Toca CONECTAR LA APP.\n\nLas fotos van directo de tu teléfono a tu PC, sin pasar por internet.")
+            .setPositiveButton("Entendido", null).show()
+    }
+
     // ---------------------------------------------------------------- Galería
+
+    /** Every shot that still has its RAW, developed on the PC with the loaded roll, one after another. */
+    private fun batch() {
+        if (pc.host == null) return howToPair()
+        val names = dir.listFiles { f -> f.name.matches(Regex("foto_\\d{8}_\\d{6}\\.dng")) }!!.map { it.name.removeSuffix(".dng") }.sortedDescending()
+        if (names.isEmpty()) return toast("No hay fotos RAW en el teléfono.")
+        val picked = BooleanArray(names.size) { true }
+        val labels = names.map { it.substring(11, 13) + "/" + it.substring(9, 11) + "  " + it.substring(14, 16) + ":" + it.substring(16, 18) }.toTypedArray()
+        val r = recipe
+        fun go(exact: Boolean) {
+            val list = names.filterIndexed { i, _ -> picked[i] }
+            if (list.isEmpty()) return
+            batchStop = false
+            val d = AlertDialog.Builder(this).setTitle("Revelando en la PC").setMessage("0 de ${list.size}").setCancelable(false)
+                .setNegativeButton("Detener") { _, _ -> batchStop = true }.show()
+            Thread {
+                var ok = 0; var fail = 0; var why = ""
+                for (n in list) {
+                    if (batchStop || isDestroyed) break
+                    try { onPc(n, r, rotationOf(n), exact); ok++ } catch (e: Exception) {
+                        Log.w(TAG, "lote $n", e); fail++; why = "\n${e.message}"
+                        if (ok == 0 && fail == 2) break   // the PC is gone: don't wait out the whole list
+                    }
+                    runOnUiThread { d.setMessage("${ok + fail} de ${list.size}" + if (fail > 0) "  ·  $fail con error" else "") }
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    d.dismiss(); showGallery()
+                    AlertDialog.Builder(this).setMessage("$ok reveladas con ${filmName(r.film)}" + if (fail > 0) ", $fail con error.$why" else ".")
+                        .setPositiveButton("OK", null).show()
+                }
+            }.start()
+        }
+        AlertDialog.Builder(this).setTitle("Revelar en la PC con ${filmName(r.film)}")
+            .setMultiChoiceItems(labels, picked) { _, i, on -> picked[i] = on }
+            .setPositiveButton("Rápido") { _, _ -> go(false) }.setNeutralButton("Extra Pro") { _, _ -> go(true) }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
 
     /** Developed photos: the app's own entries in Pictures/ReaFilm (no storage permission needed for those). */
     private fun photos(): List<Uri> {
@@ -449,7 +550,8 @@ class MainActivity : Activity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 4.dp, 8.dp, 4.dp) }
         bar.addView(label("‹ CÁMARA", 14f).apply { setOnClickListener { showCamera() } })
-        bar.addView(label("Fotos reveladas", 13f, DIM))
+        bar.addView(label("Fotos reveladas", 13f, DIM), LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(label("LOTE EN PC", 12f).apply { background = plate(); setOnClickListener { batch() } })
         root.addView(bar)
         val list = photos()
         val cols = 3; val side = resources.displayMetrics.widthPixels / cols
@@ -502,7 +604,7 @@ class MainActivity : Activity() {
         Thread {   // half size is plenty for the screen and stays well under the canvas limit
             val after = decodeHalf { contentResolver.openInputStream(uri) }
             val before = phoneJpg?.let { f ->
-                val rot = File(dir, "$name.recipe.json").takeIf { it.exists() }?.let { JSONObject(it.readText()).optInt("rotation", 90) } ?: 90
+                val rot = rotationOf(name!!)
                 decodeHalf { f.inputStream() }?.let { b -> Bitmap.createBitmap(b, 0, 0, b.width, b.height, Matrix().apply { postRotate(rot.toFloat()) }, true) }
             }
             runOnUiThread {
@@ -552,13 +654,14 @@ class MainActivity : Activity() {
         bar.addView(label("GUARDAR", 13f).apply {
             background = plate()
             setOnClickListener {
-                val x = r; val cr = crystal
-                status.text = if (cr) "Guardando cristal por cristal… (beta, tarda)" else "Guardando…"
+                val x = r; val md = mode; val cr = md == "cristal"
+                status.text = when (md) { "cristal" -> "Guardando cristal por cristal… (beta, tarda)"; "pc" -> "Revelando en la PC…"; else -> "Guardando…" }
                 worker.execute {
                     report {
-                        val b = Bench(this@MainActivity); b.run(name, 1, x, rotation = rot, publish = true, crystal = cr)
+                        val u = if (md == "pc") onPc(name, x, rot, true)
+                            else Bench(this@MainActivity).run { run(name, 1, x, rotation = rot, publish = true, crystal = cr); published!! }
                         File(dir, "$name.recipe.json").writeText(x.toJson().put("rotation", rot).toString())
-                        b.published?.let { u -> runOnUiThread { showPhoto(u) } }
+                        runOnUiThread { showPhoto(u) }
                         "Guardada en la galería."
                     }
                 }

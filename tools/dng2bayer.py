@@ -150,21 +150,29 @@ def short_bayer(path):
         return raw.raw_image_visible.astype(np.uint16).copy()
 
 
-def main():
-    args = sys.argv[1:]
-    if args and args[0] == "--synthetic":
-        out = Path(args[1]); name = "synthetic"; bayer, meta = synthetic()
-    else:
-        src, out = Path(args[0]), Path(args[1]); name = src.stem.lower(); bayer, meta = from_dng(src)
-    out.mkdir(parents=True, exist_ok=True)
-    short = src.with_name(src.stem + "_short.dng") if not args[0] == "--synthetic" else None
-    if short and short.exists():  # bracket frame from the app's camera: highlights for the halation
+def convert(src, out):
+    """DNG (+ its `_short.dng` bracket, if there is one) -> the engine's files in `out`."""
+    name = src.stem.lower(); bayer, meta = from_dng(src)
+    short = src.with_name(src.stem + "_short.dng")
+    if short.exists():  # bracket frame from the app's camera: highlights for the halation
         meta["short_ratio"] = exposure(src) / exposure(short)
         short_bayer(short).astype("<u2").tofile(out / f"{name}.short.u16")
         print(f"bracket: {short.name}, {np.log2(meta['short_ratio']):.1f} EV más corto")
+    save(name, bayer, meta, out)
+
+
+def save(name, bayer, meta, out):
     bayer.astype("<u2").tofile(out / f"{name}.u16")
     (out / f"{name}.json").write_text(json.dumps(meta, indent=1))
     print(f"{name}: {meta['width']}x{meta['height']} cfa={meta['cfa']} white={meta['white']} gain={meta['gain']:.2f}")
+
+
+def main():
+    args = sys.argv[1:]; out = Path(args[1]); out.mkdir(parents=True, exist_ok=True)
+    if args[0] == "--synthetic":
+        save("synthetic", *synthetic(), out)
+    else:
+        convert(Path(args[0]), out)
 
 
 if __name__ == "__main__":
