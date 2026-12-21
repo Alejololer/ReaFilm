@@ -80,9 +80,15 @@ Decisión del usuario: ajustes en vivo **en los dos lugares, con avisos**: en el
 
 **Hecho (commit e1b3976):** los 5 controles ya están en el motor como `Recipe` (`Bench.kt`) y en `pcrender.py` con las mismas claves (`film, ev, color, halo, halo_size, grain`): la receta que enviará el enlace con la PC. Con todo por defecto la imagen es idéntica bit a bit a la anterior; con controles movidos, teléfono contra PC 0,57 de media. `bench.ps1` acepta `-Ev -Color -HaloSize`.
 
-**Hecho (sin probar en pantalla, el teléfono estaba bloqueado):**
-- Visor con la película aproximada (`FilmPreview.kt`), panel AJUSTES con los 5 controles (exposición y color se ven en vivo), PRESETS (5 de fábrica + "Mis presets" guardados con nombre), contador de rollo FOTO n/36 (mantener pulsado para rebobinar, no bloquea).
-- Cada disparo guarda `foto_X.recipe.json` y conserva la copia de trabajo del RAW de las últimas 5 fotos. En la foto, AJUSTAR re-revela desde el RAW al soltar cada control (hilo único, gana el último pedido, modo rápido) y GUARDAR crea una foto nueva en la galería.
+**Hecho y probado en el teléfono (21-12-2026):**
+- Interfaz rehecha con medidas en dp y sin quedar debajo de las barras del sistema. Cámara: rollo cargado a la izquierda (abre Rollos), contador "RESTAN" estilo LCD, ⚙ Ajustes; visor 3:4 con líneas de encuadre y la película en vivo (`FilmPreview.kt`, aproximado: exposición y color, ±⅓ de paso); abajo última foto (abre la galería), disparador y palanca de avance animada.
+- Rollos: hoja sobre la cámara con fichas (color de caja, nombre, descripción, estrellas Día/Noche), la cargada primero y con los 5 controles debajo; PRESETS (5 de fábrica + "Mis presets" con nombre).
+- Ajustes: modo Rápido / Cristal β, rebobinar el rollo, borrar mis presets, Acerca de con el logo y el crédito de spektrafilm (CC BY-SA 4.0).
+- Galería: mantener pulsada la foto muestra el "antes" (JPEG del teléfono); AJUSTAR (últimas 5 fotos) re-revela exacto desde el RAW al soltar; GUARDAR crea una foto nueva. Probado: disparo (1,1 s), ajuste, guardado.
+- Logo: `logo.svg` (tu lambda con doble anillo como lente de una cámara; disparador inclinado como el brazo de la lambda). Ícono adaptable en `res/`. Hecho con un script en el scratchpad; si se cambia, editar `logo.svg` y las rutas iguales en `res/drawable/ic_logo.xml` e `ic_launcher_fg.xml`.
+- Teléfono: `adb shell svc power stayon usb` deja la pantalla encendida mientras esté conectado; para quitarlo: `adb shell svc power stayon false`. La app además mantiene la pantalla encendida mientras está abierta.
+- Capturas de pantalla: el Flip tiene dos pantallas, usar `screencap -d 4633128672291735937`, y solo con la app al frente y sin bloqueo (el fondo de pantalla es personal).
 
 **Por hacer:**
-5. Compilar, instalar y probar en el teléfono; CAMBIOS.md si algo cambia la imagen; HANDOFF y push.
+1. Fichas con foto de ejemplo: no se pueden usar fotos de `samples/` (repo público, salen personas). Opciones: generar ejemplos en el teléfono con la última foto del usuario, o fotos propias que él apruebe.
+2. Fase 4: enlace con la PC.
