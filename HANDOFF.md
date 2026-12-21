@@ -90,5 +90,5 @@ Decisión del usuario: ajustes en vivo **en los dos lugares, con avisos**: en el
 - Capturas de pantalla: el Flip tiene dos pantallas, usar `screencap -d 4633128672291735937`, y solo con la app al frente y sin bloqueo (el fondo de pantalla es personal).
 
 **Por hacer:**
-1. Fichas con foto de ejemplo: no se pueden usar fotos de `samples/` (repo público, salen personas). Opciones: generar ejemplos en el teléfono con la última foto del usuario, o fotos propias que él apruebe.
+1. ~~Fichas con foto de ejemplo~~ **hecho (21-12):** el usuario autorizó usar sus fotos de calle sin personas ni vidrio. Cada ficha muestra la misma escena de día (`foto_20261217_140725`) y de noche (`foto_20261216_202450`) revelada con esa película (`assets/ejemplos/<id>_dia|noche.jpg`, 360×480, 563 KB en total, hechas con `pcrender.py`). **Fase 3 cerrada.**
 2. Fase 4: enlace con la PC.

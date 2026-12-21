@@ -307,6 +307,12 @@ class MainActivity : Activity() {
                 title.addView(label("DÍA ${"★".repeat(day)}${"☆".repeat(3 - day)}\nNOCHE ${"★".repeat(night)}${"☆".repeat(3 - night)}", 10f, DIM))
                 card.addView(title)
                 card.addView(label(j.optString("descripcion"), 12f, DIM).apply { gravity = Gravity.START; setPadding(16.dp, 0, 4.dp, 4.dp) })
+                val ejemplos = LinearLayout(this)   // the same day and night street scene developed with this film
+                for (s in listOf("dia", "noche")) runCatching { assets.open("ejemplos/${id}_$s.jpg").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let {
+                    ejemplos.addView(ImageView(this).apply { setImageBitmap(it); scaleType = ImageView.ScaleType.CENTER_CROP },
+                        LinearLayout.LayoutParams(0, 120.dp, 1f).apply { setMargins(2.dp, 4.dp, 2.dp, 4.dp) })
+                }
+                card.addView(ejemplos)
                 if (active) card.addView(controls(recipe, { r -> recipe = r; view.recipe = r }, {}))
                 else card.setOnClickListener { recipe = recipe.copy(film = id); showChip(); view.recipe = recipe; fillSheet() }
                 list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8.dp })
