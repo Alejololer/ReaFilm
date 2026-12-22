@@ -4,7 +4,7 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 ## Estado al 21-12-2026, noche (lo más reciente; manda sobre lo de abajo)
 
-**22-12, después de publicar la [0.4](https://github.com/Alejololer/ReaFilm/releases/tag/v0.4)** (en `main` e instalado, falta publicarlo):
+**22-12, publicado como [0.4.1](https://github.com/Alejololer/ReaFilm/releases/tag/v0.4.1)** (el teléfono tiene el mismo código, con número 0.4):
 - **Teléfono cerrado:** la imagen llena la pantalla, se dispara tocándola, y los controles van pequeños encima. Samsung recorta la app por encima de los lentes hasta que se toca su botón ⤢; ni el modo de la ventana ni el del tema lo evitan. Falta ver la pantalla completa tras tocar ⤢.
 - **Corregido, y presente en la 0.4:** al abrir con el teléfono cerrado, Android puede crear la actividad dos veces y la vieja le quitaba la cámara a la nueva (visor negro). Ahora `camWork` es único para toda la app. 8 de 8 aperturas con foto.
 

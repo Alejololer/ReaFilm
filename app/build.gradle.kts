@@ -9,8 +9,8 @@ android {
         applicationId = "dev.reafilm"
         minSdk = 29 // Android 10+: GLES 3.1 compute is near-universal there
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.4"
+        versionCode = 5
+        versionName = "0.4.1"
     }
     defaultConfig { ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") } }
     packaging { jniLibs.useLegacyPackaging = true }   // compressed: the APK is shared by hand
