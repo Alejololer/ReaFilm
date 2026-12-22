@@ -14,6 +14,8 @@ App Android que revela fotos RAW como si fueran película: halo, grano de nubes 
 
 Android 10 o superior, con una cámara trasera que entregue RAW a las apps. Probada solo en un Galaxy Z Flip 7.
 
+Descarga el APK desde [Releases](https://github.com/Alejololer/ReaFilm/releases/latest) y ábrelo en el teléfono; Android pedirá permiso para instalar apps de esa fuente. Para compilarlo tú:
+
 ```powershell
 .\gradlew.bat :app:assembleRelease
 ```
