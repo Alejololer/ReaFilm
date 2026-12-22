@@ -6,14 +6,14 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 **App 0.3, probada en el Z Flip 7:** halo físico, laboratorio fiel, acopladores entre capas, ejemplos rehechos. Funciones nuevas (`Flip.kt`, `MainActivity.kt`): pantalla externa con visor, cuenta atrás y foto; modo mesa y visor de cintura; pasar la foto con la palanca o la bisagra; doble exposición si no la pasas (solo en el teléfono, no en la PC); temporizador; volumen como disparador; RAW a Descargas; diseño para el teléfono cerrado (visor en espejo, tocar = disparar).
 
-**Falta antes de publicar:**
+**Pendientes y publicación:**
 1. Lámpara dentro del cuadro: la medición **funciona pero se queda corta**. En 193430 dio `"luces_medidas": true` con valor 1: la señal del tercer disparo quedó bajo el umbral de ruido (12 niveles) y el valor real está entre 1 y 12×. Idea: con píxeles recortados y suma 0, devolver un valor intermedio en vez de 1 (`lights()` y `dng2bayer.py`; cambio de imagen, con su fila).
 2. ~~Selfie con el teléfono cerrado~~ **confirmado con fotos reales (21-12):** color correcto y derecho, también de lado. ~~FUERA a medio doblar~~: usada por el usuario sin fallos en el registro.
 3. **Falta probar con una mano:** palma de lado (`Palm.kt`). El usuario vio que no la reconocía; ahora prueba la imagen girada y mide los dedos en 3D, no solo el gesto del modelo. Si aún falla, `adb logcat -s ReaFilm` dice si vio "sin mano", "mano, no abierta" o "palma abierta, giro N".
    - **Cola (`Cola.kt`):** disparar solo captura (~0,4 s); guardar y revelar van detrás, en orden, y lo pendiente (`"pendiente"` en el `.recipe.json`) se retoma al abrir. Una foto cuya captura aún no llegó al disco se pierde si se fuerza el cierre.
    - La foto ya no aparece sola al disparar: miniatura con contador y galería por días; visor con deslizar, Antes, Ajustar, Compartir y Borrar.
    - La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK.
-4. Publicar: Release en GitHub con el APK y subir la rama `caso-reafilm` de la web (textos e imágenes ya al día, sin subir). Ya autorizado, después de lo anterior. Sin crédito al artista del reel; el de spektrafilm sí va.
+4. ~~Publicar~~ **hecho (21-12):** [Release v0.3](https://github.com/Alejololer/ReaFilm/releases/tag/v0.3) con el APK (SHA-256 `e0fef40b…`), y el caso de estudio en https://alejololer.is-a.dev/reafilm y `/es/reafilm` (Vercel despliega solo desde `main`). Próxima versión: subir `versionCode`/`versionName` y firmar con la misma clave de esta PC, o Android no dejará actualizar encima.
 
 ## Qué es
 
