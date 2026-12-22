@@ -248,8 +248,8 @@ def bake(film_name, paper_name, spec=None):
                 source="spektrafilm (A. Volpato), CC BY-SA 4.0",
                 nombre=spec.get("nombre", fi["name"]), descripcion=spec.get("descripcion", ""),
                 rms_granularity=spec.get("rms", 10.0), cloud_um=spec.get("cloud_um", 6.0),
-                halo_tint=list(spec.get("halo", AH[fi["antihalation"]])), halo_src=list(spec.get("halo_src", (1, 0, 0))),
-                halo_radius_um=spec.get("halo_radius_um", 400.0),
+                halo=list(spec.get("halo", AH[fi["antihalation"]])),
+                halo_radius_um=spec.get("halo_radius_um", 100.0),
                 # the lab: scene RGB (luminance 1) of the light this film is made for, and of the Día / Noche settings
                 luz_ref=light_rgb(fi["reference_illuminant"]), luz_dia=light_rgb("D55"), luz_noche=light_rgb("T"))
     return meta, lut, (m, neg_density, to_display)
@@ -292,21 +292,24 @@ def chart(models):
 
 
 # Halation: how much of the light bounced back from the base re-exposes each layer (red layer sits nearest the base).
-AH = {"strong": (0.01, 0.001, 0.0),   # Kodak still films: anti-halation backing, almost no halo
-      "weak": (0.04, 0.005, 0.0),
-      "none": (1.75, 0.28, 0.0)}      # rem-jet removed (CineStill): red-orange halos. ×7 vs the first guess, measured
-                                      # against real CineStill 800T night scans (35mmc): R−G +36…+79 around point lights
+# Physical range for a film with no anti-halation layer: 0.16-0.5 of the red light. The glow's size follows the base
+# thickness (~65 µm per bounce, up to 3 bounces), not the film: hence one radius, 100 µm in the pyramid's terms.
+AH = {"strong": (0.015, 0.001, 0.0),  # Kodak still films: anti-halation backing, almost no halo
+      "weak": (0.08, 0.005, 0.0),
+      "none": (0.20, 0.01, 0.0)}      # rem-jet removed (CineStill). Checked against real scans: night glow profile by
+                                      # distance (7 scans, 35mmc) and sunlit edges (sillystill pair: none visible).
+                                      # Green 1/20 of red: white core, orange ring, red falloff, as in the scans
 # Grain: RMS granularity relative to Portra 400 = 10, scaled by Kodak's Print Grain Index (Portra 400 PGI 37,
 # Gold 200 PGI 44, E-4050 / E-7022). Films without published data: estimates from reviews, marked "est.".
 P = "kodak_portra_endura"
 CATALOG = {  # app id: (negative, paper, spec)
     "portra400": ("kodak_portra_400", P, dict(nombre="Retrato 400", rms=10,
         descripcion="Natural y suave, piel cálida. Con el laboratorio en DÍA, los bombillos salen naranja.")),
-    "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"], halo_radius_um=250.0,  # pushed: est.; radius: ref. glow peaks 280–600 µm, gone by ~1.4 mm
+    "vision500t": ("kodak_vision3_500t", P, dict(nombre="Tungsteno 800", rms=11, halo=AH["none"],  # pushed: est.
         descripcion="Hecha para la noche: halos rojos alrededor de las luces. Con el laboratorio en NOCHE, el día sale azul.")),
     "gold200": ("kodak_gold_200", P, dict(nombre="Oro 200", rms=12,
         descripcion="Cálida y amarilla, de álbum familiar. Mejor con sol.")),
-    "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(1.4, 0.35, 0.0), halo_radius_um=250.0,  # est., same ×7 as CineStill
+    "fenix200": ("kodak_gold_200", P, dict(nombre="Fénix 200", rms=16, halo=(0.18, 0.025, 0.0),  # est.: no anti-halation, warmer glow
         descripcion="Grano grueso y halos rojos alrededor de las luces (sin capa antihalo). Día y noche.")),
     "purpura": ("kodak_portra_400", P, dict(nombre="Púrpura", rms=14,  # est.
         keep_grey=True, mix=[[.5, .5, 0], [0, 0, 1], [0, .5, .5]],   # cyan<-red+green, magenta<-blue, yellow<-green+blue
@@ -316,7 +319,7 @@ CATALOG = {  # app id: (negative, paper, spec)
     "bn_rojo": ("kodak_portra_400", P, dict(nombre="B/N filtro rojo", rms=14, sens="pan_red", mono=True,  # est.
         descripcion="Blanco y negro con filtro rojo: cielo azul casi negro, nubes y piel claras. Mejor con sol.")),
     "azul": ("kodak_portra_400", P, dict(nombre="Azul imposible", rms=10, mix=[[1, 0, 0], [0, 1, 0], [0, 0, 2]],
-        halo=(0.0, 0.04, 0.25), halo_src=(0, 0, 1),
+        halo=(0.0, 0.01, 0.20),
         descripcion="Un paso más de exposición en el azul: todo azulado, y halos azules en las luces de noche.")),
 }
 

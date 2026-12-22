@@ -16,6 +16,7 @@ HEADER = "#version 430\n"   # the phone prepends "#version 310 es" + precisions;
 LEVELS = 7
 LAB_MAX = 6.0   # limit of the lab correction per layer (2.6 stops)
 MARGIN = 4   # texels kept outside the frame on every pyramid level (down.comp)
+LIGHTS = 300.0   # clipped lights vs the clip level when the photo has no measurement ("luces"); as in Bench.kt
 PAD = 768   # exact halo: kernel support (level 7 = 128 px, weight ~2 %), well inside
 
 
@@ -195,7 +196,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         times.setdefault(label, []).append((time.perf_counter() - t0) * 1000)
 
     if scene is not None:
-        tex_exp.write(np.concatenate([scene, np.ones(scene.shape[:2] + (1,))], -1).astype(
+        tex_exp.write(np.concatenate([scene, np.zeros(scene.shape[:2] + (1,))], -1).astype(
             np.float16 if fdt == "f2" else np.float32).tobytes())
     for run in range(runs):
         def demosaic():
@@ -203,7 +204,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                 return
             p = prog["demosaic"]
             sampler(p, "uBayer", 0, tex_bayer); sampler(p, "uShading", 1, tex_shading); sampler(p, "uShort", 2, tex_short)
-            setu(p, "uShortRatio", short_ratio if short else 0.0)
+            setu(p, "uShortRatio", short_ratio if short else 0.0); setu(p, "uLightBoost", float(meta.get("luces", LIGHTS)))
             setu(p, "uCfa", tuple(meta["cfa"])); setu(p, "uBlack", tuple(meta["black"])); setu(p, "uWhite", float(meta["white"]))
             setu(p, "uCamToScene", mat3(meta["cam_to_scene"])); setu(p, "uGain", float(meta.get("gain", 1.0)) * 2.0 ** ev)
             setu(p, "uClipWhite", tuple(meta.get("clip_white", (1, 1, 1))))
@@ -230,7 +231,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             p = prog["finish"]
             sampler(p, "uExp", 0, tex_exp); sampler(p, "uHalo", 1, tex_halo)
             sampler(p, "uChroma", 4, pyr[1]); sampler(p, "uChroma2", 5, pyr[3])
-            setu(p, "uHaloTint", tuple(fm["halo_tint"])); setu(p, "uHaloSrc", tuple(fm["halo_src"]))
+            setu(p, "uHaloBack", tuple(fm["halo"]))
             setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
             setu(p, "uLayerGain", tuple(lab_gain(fm, lab, meta.get("luz_rgb")) * (2.0 ** (0.5 * color), 1.0, 2.0 ** (-0.5 * color))))
             sampler(p, "uCurves", 2, tex_curves); setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"]))
@@ -273,8 +274,8 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
                 scene = np.frombuffer(tex_exp.read(), fl).reshape(h, w, 4).astype(np.float32)
                 # zero padding: no light outside the frame (the camera gate), as down.comp; no wrap-around
                 out = [np.fft.irfft2(np.fft.rfft2(np.pad(scene[..., c], PAD)) * cache["kf"],
-                                     s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(3)]
-                tex_halo = tex((w, h), 4, "f4", np.stack(out + [np.ones((h, w))], -1).astype(np.float32).tobytes())
+                                     s=(h + 2 * PAD, w + 2 * PAD))[PAD:-PAD, PAD:-PAD] for c in range(4)]
+                tex_halo = tex((w, h), 4, "f4", np.stack(out, -1).astype(np.float32).tobytes())
             timed("halo exacto (FFT, CPU)", exact_halo)
         timed("capas (color + halo + curva)", finish)
         if "cristal" not in exact:

@@ -188,6 +188,7 @@ class Bench(private val ctx: Context) {
                 sampler(pDemosaic, "uShading", 1, texShading)
                 sampler(pDemosaic, "uShort", 2, texShort)
                 glUniform1f(loc(pDemosaic, "uShortRatio"), if (shortBuf != null) shortRatio else 0f)
+                glUniform1f(loc(pDemosaic, "uLightBoost"), meta.optDouble("luces", LIGHTS).toFloat())
                 glUniform4i(loc(pDemosaic, "uCfa"), cfa[0], cfa[1], cfa[2], cfa[3])
                 glUniform4f(loc(pDemosaic, "uBlack"), black[0], black[1], black[2], black[3])
                 glUniform1f(loc(pDemosaic, "uWhite"), meta.getDouble("white").toFloat())
@@ -224,8 +225,7 @@ class Bench(private val ctx: Context) {
                 sampler(pFinish, "uChroma", 4, pyr[1])
                 sampler(pFinish, "uChroma2", 5, pyr[3])
                 fun v3(key: String) = fm.getJSONArray(key).let { a -> FloatArray(3) { a.getDouble(it).toFloat() } }
-                glUniform3fv(loc(pFinish, "uHaloTint"), 1, v3("halo_tint"), 0)
-                glUniform3fv(loc(pFinish, "uHaloSrc"), 1, v3("halo_src"), 0)
+                glUniform3fv(loc(pFinish, "uHaloBack"), 1, v3("halo"), 0)
                 glUniform1f(loc(pFinish, "uHaloStrength"), halo)
                 // colour slider -1..1 = up to half a stop more red and less blue (about a CC30 filter), or the reverse
                 val lg = labGain(fm, recipe.lab, meta.optJSONArray("luz_rgb")?.let { a -> DoubleArray(3) { a.getDouble(it) } })
@@ -402,6 +402,7 @@ class Bench(private val ctx: Context) {
         fun layers(fm: JSONObject, rgb: DoubleArray) = fm.getJSONArray("layer_matrix").let { m ->
             DoubleArray(3) { i -> (0..2).sumOf { m.getDouble(3 * i + it) * rgb[it] } } }
         const val LAB_MAX = 6.0   // = pcrender.py
+        const val LIGHTS = 300.0  // = pcrender.py: clipped lights vs the clip level, when the photo has no measurement
         /** (Gaussian σ = s px ⊗ triangle [-1, 1]) at offset k: a dye cloud integrated over its crystal's cell and the
          *  pixel it lands on, the crystals' image blur in expectation (same as tools/pcrender.py gtri). */
         fun gtri(k: Double, s: Double): Double {

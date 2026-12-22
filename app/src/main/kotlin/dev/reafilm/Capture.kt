@@ -28,9 +28,10 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit.SECONDS
 import kotlin.math.log2
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
-/** Main back camera with RAW. Each shot is a 2-frame RAW burst: the auto-exposed frame plus a frame 4 EV shorter
+/** Main back camera with RAW. Each shot is a 3-frame RAW burst: the auto-exposed frame, one that only measures lamps, and a frame 4 EV shorter
  *  (`<name>_short.dng`) that keeps lamps and sky unclipped, for the halation. The auto-exposed frame also yields the
  *  phone's own processed JPEG (`<name>.jpg`), the input a filter app would get: Phase 2b compares against it. Blocking calls: use a worker thread.
  *  adb (no UI): adb shell am start -n dev.reafilm/.MainActivity --es mode capture */
@@ -55,8 +56,8 @@ class Capture(private val ctx: Context) {
     private val thread = HandlerThread("cam").apply { start() }
     private val h = Handler(thread.looper)
     private val exec = Executor { h.post(it) }
-    private val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 3)
-    private val images = ArrayBlockingQueue<Image>(3)
+    private val raw = ImageReader.newInstance(rawSize.width, rawSize.height, ImageFormat.RAW_SENSOR, 4)
+    private val images = ArrayBlockingQueue<Image>(4)
     private val jpegSize = map.getOutputSizes(ImageFormat.JPEG).maxBy { it.width * it.height }
     private val jpeg = ImageReader.newInstance(jpegSize.width, jpegSize.height, ImageFormat.JPEG, 2)
     private val jpegs = ArrayBlockingQueue<Image>(2)
@@ -107,7 +108,7 @@ class Capture(private val ctx: Context) {
         }, h)
     }
 
-    /** Takes the 2-frame burst and writes `<name>.dng` + `<name>_short.dng`. Returns a short report. */
+    /** Takes the 3-frame burst and writes `<name>.dng` + `<name>_short.dng`. Returns a short report. */
     fun shoot(name: String): String {
         val c = cam ?: error("cámara cerrada")
         val s = session ?: error("cámara cerrada")
@@ -121,20 +122,29 @@ class Capture(private val ctx: Context) {
             set(CaptureRequest.JPEG_QUALITY, 95.toByte())   // no JPEG_ORIENTATION: same sensor orientation as the RAW
             set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         }
-        // ponytail: fixed -4 EV; a night scene with bare bulbs may want -6 EV (adaptive bracket if halos still clip)
         val short = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(raw.surface)
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             set(CaptureRequest.SENSOR_EXPOSURE_TIME, maxOf(exp / 16, minExp))
             set(CaptureRequest.SENSOR_SENSITIVITY, iso)
         }
+        // Lamps clip even at -4 EV. A third frame, 1024x shorter still, measures how bright they really are (their halo
+        // depends on it). By day the sensor cannot go that short: then the engine's default stands in.
+        val minIso = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)!!.lower
+        val want = exp.toDouble() * iso / (16 * 1024)
+        val ultra = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+            addTarget(raw.surface)
+            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+            set(CaptureRequest.SENSOR_EXPOSURE_TIME, (want / minIso).toLong().coerceIn(minExp, maxOf(exp, minExp)))
+            set(CaptureRequest.SENSOR_SENSITIVITY, minIso)
+        }
         images.clear(); jpegs.clear()
-        val results = ArrayBlockingQueue<TotalCaptureResult>(2)
-        s.captureBurst(listOf(normal.build(), short.build()), object : CameraCaptureSession.CaptureCallback() {
+        val results = ArrayBlockingQueue<TotalCaptureResult>(3)
+        s.captureBurst(listOf(normal.build(), short.build(), ultra.build()), object : CameraCaptureSession.CaptureCallback() {
             override fun onCaptureCompleted(s: CameraCaptureSession, r: CaptureRequest, res: TotalCaptureResult) { results.offer(res) }
         }, h)
-        val res = List(2) { results.poll(5, SECONDS) ?: error("sin resultado de captura") }
-        val imgs = List(2) { images.poll(5, SECONDS) ?: error("sin imagen RAW") }
+        val res = List(3) { results.poll(5, SECONDS) ?: error("sin resultado de captura") }
+        val imgs = List(3) { images.poll(5, SECONDS) ?: error("sin imagen RAW") }
         val report = StringBuilder("cámara $id  RAW_SENSOR ${rawSize.width}x${rawSize.height}\n")
         jpegs.poll(5, SECONDS)?.let { j ->
             val b = j.planes[0].buffer; val bytes = ByteArray(b.remaining()).also(b::get); j.close()
@@ -143,13 +153,23 @@ class Capture(private val ctx: Context) {
         } ?: report.appendLine("sin JPEG del teléfono")
         val rs = imgs.map { img -> res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == img.timestamp } }
         // What tools/dng2bayer.py makes on the PC, straight from Camera2: the engine's input, so the phone develops alone.
-        File(dir, "$name.json").writeText(meta(rs[0], rs[1]).toString())
-        for ((k, suffix) in listOf("", ".short").withIndex()) File(dir, "$name$suffix.u16").writeBytes(bayer(imgs[k]))
+        val raws = imgs.map(::bayer); imgs[2].close()
+        val meta = meta(rs[0], rs[1])
+        val luces = lights(raws[1], raws[2], rs[1], rs[2], meta)
+        // no measurement: a lamp is about as bright in every scene, so further past the clip level the darker it is
+        // (dng2bayer.lights_guess, keep in step)
+        meta.put("luces", luces ?: (5e4 / (2.0.pow(meta.getDouble("ev100")) * meta.getDouble("short_ratio"))).coerceIn(1.0, 1000.0))
+        meta.put("luces_medidas", luces != null).put("luces_ratio", ev(rs[1]) / ev(rs[2]))
+        report.appendLine("luces recortadas: ${luces?.let { "%.0f× el tope".format(it) } ?: "ninguna medible"}")
+        File(dir, "$name.json").writeText(meta.toString())
+        for ((k, suffix) in listOf("", ".short").withIndex()) File(dir, "$name$suffix.u16").writeBytes(raws[k])
         for ((k, suffix) in listOf("", "_short").withIndex()) {
             val r = rs[k]
             val out = File(dir, "$name$suffix.dng")
             out.outputStream().use { o ->
-                DngCreator(ch, r).setOrientation(orientation()).writeImage(o, imgs[k])
+                DngCreator(ch, r).setOrientation(orientation()).apply {
+                    if (luces != null) setDescription(String.format(java.util.Locale.ROOT, "ReaFilm luces=%.1f", luces))   // travels with the RAW
+                }.writeImage(o, imgs[k])
             }
             imgs[k].close()
             report.appendLine("${out.name}: ${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1e6)} ms  ISO ${r.get(CaptureResult.SENSOR_SENSITIVITY)}")
@@ -165,6 +185,26 @@ class Capture(private val ctx: Context) {
         return out
     }
 
+    private fun ev(x: TotalCaptureResult) = x.get(CaptureResult.SENSOR_EXPOSURE_TIME)!! * x.get(CaptureResult.SENSOR_SENSITIVITY)!!.toDouble()
+
+    /** How many times brighter than the short frame's clip level its clipped lights are, on average. Sums over the whole
+     *  frame, so a shaky hand between the two frames does not matter. null: nothing clipped, or the frame is not
+     *  short enough to tell (daylight). */
+    private fun lights(short: ByteArray, ultra: ByteArray, rs: TotalCaptureResult, ru: TotalCaptureResult, meta: JSONObject): Double? {
+        val ratio = ev(rs) / ev(ru)
+        if (ratio < 8) return null
+        val black = meta.getJSONArray("black").getDouble(0); val white = meta.getDouble("white")
+        val clip = black + 0.9 * (white - black)
+        fun px(a: ByteArray, i: Int) = (a[i].toInt() and 255) or ((a[i + 1].toInt() and 255) shl 8)
+        var n = 0; var sum = 0.0
+        for (i in 0 until short.size step 2) {
+            if (px(short, i) > clip) n++
+            val u = px(ultra, i) - black
+            if (u > 12) sum += u   // above the noise: at least 12 / 1023 x ratio past the clip level
+        }
+        return if (n < 20) null else (sum * ratio / (n * (white - black))).coerceIn(1.0, 1e5)
+    }
+
     /** The engine's photo metadata, as tools/dng2bayer.py computes it from the DNG (keep the two in step). */
     private fun meta(r: TotalCaptureResult, short: TotalCaptureResult): JSONObject {
         val cfa = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)) {
@@ -176,7 +216,6 @@ class Capture(private val ctx: Context) {
         val white = r.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL) ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL)!!
         val (camFromXyz, camToScene, luz, luzK) = colour(r)
         val cw = mul(camFromXyz, doubleArrayOf(0.9505, 1.0, 1.089)).let { v -> v.map { it / v.max() } }
-        fun ev(x: TotalCaptureResult) = x.get(CaptureResult.SENSOR_EXPOSURE_TIME)!! * x.get(CaptureResult.SENSOR_SENSITIVITY)!!.toDouble()
         val j = JSONObject()
             .put("width", rawSize.width).put("height", rawSize.height)
             .put("cfa", JSONArray(cfa.toList())).put("black", JSONArray(black)).put("white", white.toDouble())

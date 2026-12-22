@@ -158,7 +158,31 @@ def convert(src, out):
         meta["short_ratio"] = exposure(src) / exposure(short)
         short_bayer(short).astype("<u2").tofile(out / f"{name}.short.u16")
         print(f"bracket: {short.name}, {np.log2(meta['short_ratio']):.1f} EV más corto")
+        meta["luces"] = lights(src) or lights_guess(ev100(src), meta["short_ratio"])
     save(name, bayer, meta, out)
+
+
+def ev100(path):
+    import tifffile
+    with tifffile.TiffFile(str(path)) as tf:
+        f = tf.pages[0].tags.get(33437)
+        f = f.value[0] / f.value[1] if f else 1.8
+    return float(np.log2(f * f / (exposure(path) / 100)))
+
+
+def lights_guess(ev, short_ratio):
+    """No measurement: a street lamp has about the same luminance in every scene, so it is further past the clip level
+    the darker the scene. ponytail: the sun in the frame gets nothing extra by day. Same as Capture.kt."""
+    return min(max(5e4 / (2 ** ev * short_ratio), 1.0), 1000.0)
+
+
+def lights(path):
+    """Brightness of the clipped lights, measured by the app's ultra-short frame and kept in the DNG's description."""
+    import re, tifffile
+    with tifffile.TiffFile(str(path)) as tf:
+        d = tf.pages[0].tags.get(270)
+    m = re.search(r"luces=([0-9.]+)", str(d.value)) if d else None
+    return min(max(float(m[1]), 1.0), 1e5) if m else None
 
 
 def save(name, bayer, meta, out):

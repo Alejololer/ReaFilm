@@ -12,10 +12,12 @@ uniform float uGain;       // exposure
 uniform vec3 uClipWhite;   // camera response to D65 white, max = 1 (from the DNG ColorMatrix)
 uniform highp usampler2D uShort;   // same scene, shorter exposure (bracket); ignored when uShortRatio == 0
 uniform float uShortRatio;         // exposure x ISO of the normal frame / of the short frame
+uniform float uLightBoost;         // how much brighter a light clipped even in the short frame really is
 uniform highp sampler2D uShading;  // lens shading gain per CFA position (.rgba = idx 0..3), grid spans the frame
 
 
 ivec2 sz, P;
+float mxs = 0.0;         // same for the last frame of the bracket: only real lights clip there
 float mx = 0.0;          // brightest raw value of the normal frame in the 5x5 window
 vec2 sum = vec2(0.0);    // 3x3 sums: .x normal frame, .y short frame scaled to the normal exposure
 vec3 sumC = vec3(0.0), nC = vec3(0.0);   // 3x3 short frame per channel (sensor units, before the ratio)
@@ -30,6 +32,7 @@ float raw(ivec2 q) {
     float k = 1.0 / (uWhite - uBlack[i]);
     float v = max(float(texelFetch(uBayer, q, 0).r) - uBlack[i], 0.0) * k;
     float s = uShortRatio > 0.0 ? max(float(texelFetch(uShort, q, 0).r) - uBlack[i], 0.0) * k * uShortRatio : 0.0;
+    mxs = max(mxs, uShortRatio > 0.0 ? s / uShortRatio : v);
     mx = max(mx, v);   // clipping is judged on the sensor value, before the shading gain
     vec2 ts = vec2(textureSize(uShading, 0));
     vec2 uv = (vec2(q) / vec2(sz) * (ts - 1.0) + 0.5) / ts;
@@ -103,5 +106,10 @@ void main() {
     // negative part must reach the layer matrix; finish.comp clamps the layer exposures instead. Clamping here made
     // up to 39 % of the lit pixels lose their blue: trees under street lights went yellow-gold.
     vec3 scene = (uCamToScene * cam) * uGain;
-    imageStore(uOut, p, vec4(scene, 1.0));
+    // Alpha: the light the sensor could not record, as extra luminance, for the halo only (down.comp blurs it with the
+    // rest). A lamp is 10-1000x past the clip level of even the short frame; a sunlit wall never clips there. Without
+    // this, lamps and sunlit walls look alike and no halo strength fits both. ponytail: one factor for every light in
+    // the photo; per-light energy needs the ultra-short frame itself.
+    float extra = (uLightBoost - 1.0) * smoothstep(0.90, 0.98, mxs) * max(dot(scene, vec3(0.2126, 0.7152, 0.0722)), 0.0);
+    imageStore(uOut, p, vec4(scene, min(extra, 60000.0)));   // fp16 tops out at 65504
 }
