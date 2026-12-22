@@ -1,6 +1,7 @@
 package dev.reafilm
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
 import android.opengl.EGL14
@@ -27,6 +28,9 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     @Volatile var cover: Surface? = null
     @Volatile var coverTurn = false
     @Volatile var mirror = false   // selfie: phone closed, the app itself on the cover display
+    /** Gets a small upright frame of the camera, without film, about 6 times per second. Null: nothing is read. */
+    @Volatile var watch: ((Bitmap) -> Unit)? = null
+    private var watchProg = 0; private var watchFbo = 0; private var watchedAt = 0L
     private var coverOf: Surface? = null; private var coverEgl: EGLSurface = EGL14.EGL_NO_SURFACE
     private var vw = 0; private var vh = 0
     private lateinit var st: SurfaceTexture
@@ -40,7 +44,7 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     init { setEGLContextClientVersion(3); setRenderer(this); renderMode = RENDERMODE_WHEN_DIRTY }
 
     override fun onSurfaceCreated(gl: GL10?, c: EGLConfig?) {
-        prog = link(VS, FS)
+        prog = link(VS, FS); watchFbo = 0
         camTex = IntArray(1).also { glGenTextures(1, it, 0) }[0]
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, camTex)
         glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
@@ -81,6 +85,29 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         glViewport(0, 0, vw, vh); glUniform2f(loc("uFlip"), if (mirror) -1f else 1f, 1f)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         drawCover()
+        watch?.let { f -> val now = System.nanoTime(); if (now - watchedAt > 160_000_000) { watchedAt = now; f(smallFrame()) } }
+    }
+
+    private fun smallFrame(): Bitmap {
+        if (watchFbo == 0) {
+            val t = IntArray(1).also { glGenTextures(1, it, 0) }[0]
+            glBindTexture(GL_TEXTURE_2D, t); glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, WW, WH)
+            watchFbo = IntArray(1).also { glGenFramebuffers(1, it, 0) }[0]
+            glBindFramebuffer(GL_FRAMEBUFFER, watchFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0)
+            watchProg = link(VS, FS_PLAIN)
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, watchFbo); glUseProgram(watchProg); glViewport(0, 0, WW, WH)
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_EXTERNAL_OES, camTex)
+        glUniform1i(glGetUniformLocation(watchProg, "uCam"), 0)
+        glUniformMatrix4fv(glGetUniformLocation(watchProg, "uTex"), 1, false, texM, 0)
+        glUniform2f(glGetUniformLocation(watchProg, "uFlip"), 1f, -1f)   // first row read = top of the picture
+        val a = glGetAttribLocation(watchProg, "aPos")
+        glEnableVertexAttribArray(a); glVertexAttribPointer(a, 2, GL_FLOAT, false, 0, quad)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        val b = ByteBuffer.allocateDirect(WW * WH * 4).order(ByteOrder.nativeOrder())
+        glReadPixels(0, 0, WW, WH, GL_RGBA, GL_UNSIGNED_BYTE, b)
+        glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        return Bitmap.createBitmap(WW, WH, Bitmap.Config.ARGB_8888).apply { copyPixelsFromBuffer(b) }
     }
 
     fun dropCover() {
@@ -160,6 +187,12 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         private const val VS = """#version 300 es
 in vec2 aPos; uniform mat4 uTex; uniform vec2 uFlip; out vec2 vUv;
 void main() { vUv = (uTex * vec4(aPos * 0.5 + 0.5, 0.0, 1.0)).xy; gl_Position = vec4(aPos * uFlip, 0.0, 1.0); }"""
+        private const val WW = 480; private const val WH = 640
+        private const val FS_PLAIN = """#version 300 es
+#extension GL_OES_EGL_image_external_essl3 : require
+precision mediump float;
+uniform samplerExternalOES uCam; in vec2 vUv; out vec4 o;
+void main() { o = vec4(texture(uCam, vUv).rgb, 1.0); }"""
         private const val FS = """#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;

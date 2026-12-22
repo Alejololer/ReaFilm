@@ -5,7 +5,7 @@ App Android que revela fotos RAW como si fueran película: halo, grano de nubes 
 - **8 rollos**, 5 controles y presets propios. Laboratorio Automático / Día / Noche.
 - **Ajustar después:** las últimas 5 fotos se vuelven a revelar desde el RAW.
 - **Cristal por cristal (beta):** simula cada cristal de plata; más de un minuto por foto.
-- **Galaxy Z Flip:** visor, cuenta atrás y foto revelada en la pantalla externa; modo mesa y visor de cintura a medio doblar; selfie con el teléfono cerrado.
+- **Galaxy Z Flip:** visor, cuenta atrás y foto revelada en la pantalla externa; modo mesa y visor de cintura a medio doblar; selfie con el teléfono cerrado. Con la pantalla externa en uso, mostrar la palma inicia una cuenta de 3 segundos.
 - **Doble exposición**, temporizador, disparo con el volumen y copia de los RAW a Descargas.
 - **Revelar en la PC:** por Wi-Fi o cable, de una en una o por lotes, sin pasar por internet.
 
@@ -36,8 +36,14 @@ Abre `ReaFilm-PC.bat`, escanea el QR con la cámara normal del teléfono y toca 
 
 Los shaders de `app/src/main/assets/shaders` son los mismos en el teléfono y en la PC. [PLAN.md](PLAN.md) explica el diseño, [CAMBIOS.md](CAMBIOS.md) registra cada ajuste de imagen con su medición y [COMPARACION.md](COMPARACION.md) lo compara con película real y con spektrafilm, incluido lo que todavía falla.
 
+## Privacidad
+
+La app pide cámara y red (la red, solo para tu PC). La detección de la palma corre en el teléfono y no guarda nada; MediaPipe envía estadísticas de uso a Google por defecto y aquí ese código está excluido (`app/src/main/kotlin/sinTelemetria`).
+
 ## Licencia y créditos
 
 Código bajo [GPL-3.0](LICENSE).
+
+Detección de la palma: [MediaPipe](https://github.com/google-ai-edge/mediapipe) y LiteRT, de Google, Apache 2.0.
 
 Perfiles de película: [spektrafilm](https://github.com/andreavolpato/spektrafilm), de Andrea Volpato, CC BY-SA 4.0. Los datos horneados en `app/src/main/assets/films` derivan de ellos y conservan esa licencia.

@@ -9,7 +9,7 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 **Falta antes de publicar:**
 1. Una foto con una **lámpara encendida dentro del cuadro**: confirmar `"luces_medidas": true` en su `.json`. Sin eso el halo de noche usa la estimación.
 2. Probar con el teléfono **cerrado de verdad** (solo se simuló con `cmd device_state state 4`): que One UI deje abrir la app en la pantalla externa, y la orientación del visor y de la foto. También pasar la foto con la bisagra.
-3. **Disparar mostrando la palma** (pedido por Alejo): Android no trae una API para eso. Opción: MediaPipe Gesture Recognizer (Apache 2.0; ~19 MB de biblioteca + 8 MB de modelo, corre sin internet). Pendiente de permiso para bajarla.
+3. **Palma = cuenta de 3 s** (`Palm.kt`, MediaPipe): hecha, corre a 19 ms por cuadro. **Falta probarla con una mano de verdad** (distancia, falsos positivos). Solo analiza con la pantalla externa en uso; con la principal sola, nada. La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK. El APK pasó de 3,6 a 31 MB.
 4. Publicar: Release en GitHub con el APK y subir la rama `caso-reafilm` de la web (textos e imágenes ya al día, sin subir). Ya autorizado, después de lo anterior. Sin crédito al artista del reel; el de spektrafilm sí va.
 
 ## Qué es

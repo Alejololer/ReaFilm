@@ -151,6 +151,9 @@ class MainActivity : Activity() {
         if (f != fold) { fold = f; onFold?.invoke(f) }
     } }
     private var coverState: (() -> Unit)? = null
+    /** An open palm to the camera starts a 3 s countdown; only while the cover display is in use. */
+    private var palmShoot: (() -> Unit)? = null
+    private val palmOf = lazy { Palm(applicationContext) { runOnUiThread { palmShoot?.invoke() } } }
     private var coverOk = false
     private val cover by lazy { Cover(this) { ok, _ -> coverOk = ok; coverState?.invoke() } }
     private val click by lazy { MediaActionSound().apply { load(MediaActionSound.SHUTTER_CLICK) } }
@@ -228,7 +231,7 @@ class MainActivity : Activity() {
 
     /** Every screen: body colour, drawn clear of the status and gesture bars (edge-to-edge on Android 15+). */
     private fun screen(v: View) {
-        if (!onCamera) { shoot = null; windOn = null; onFold = null; coverState = null; cover.end() }
+        if (!onCamera) { shoot = null; palmShoot = null; windOn = null; onFold = null; coverState = null; cover.end() }
         v.setBackgroundColor(BODY); v.fitsSystemWindows = true; setContentView(v)
     }
 
@@ -408,6 +411,8 @@ class MainActivity : Activity() {
             content.addView(coverPhoto)
             coverText = TextView(ctx).apply { textSize = 90f; setTextColor(CREAM); typeface = Typeface.MONOSPACE; gravity = Gravity.CENTER; setShadowLayer(12f, 0f, 0f, Color.BLACK) }
             content.addView(coverText, FrameLayout.LayoutParams(-1, -1))
+            content.addView(TextView(ctx).apply { text = "✋\n3 s"; textSize = 11f; setTextColor(CREAM); typeface = Typeface.MONOSPACE; setPadding(8.dp, 8.dp, 8.dp, 8.dp) },
+                FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
             addView(content)
             setOnClickListener { shoot?.invoke() }
             setOnLongClickListener {   // in case it hangs upside down
@@ -418,6 +423,7 @@ class MainActivity : Activity() {
         coverState = {
             outside.visibility = if (selfie) View.GONE else if (coverOk || cover.active) View.VISIBLE else View.INVISIBLE
             outside.setTextColor(if (cover.active) CREAM else DIM); outside.text = if (cover.active) "FUERA\nSÍ" else "FUERA\nNO"
+            view.watch = if (cover.active || selfie) { b -> palmOf.value.see(b) } else null   // a wave at the main screen does nothing
             if (!cover.active && !selfie) { coverText = null; coverPhoto = null }
         }
         outside.setOnClickListener { if (cover.active) cover.end() else cover.start(::coverView) }
@@ -468,7 +474,7 @@ class MainActivity : Activity() {
             thumb.layoutParams = LinearLayout.LayoutParams(44.dp, 44.dp).apply { topMargin = 16.dp }
             shutter.layoutParams = LinearLayout.LayoutParams(52.dp, 52.dp)
             for (v in listOf(rollChip, timer)) v.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(4.dp, 0, 4.dp, 8.dp) }
-            side(rollChip, timer)
+            side(rollChip, timer, small("✋ 3 s").apply { setTextColor(DIM); contentDescription = "Muestra la palma para empezar una cuenta de 3 segundos" })
             col.addView(finderArea, LinearLayout.LayoutParams(-2, -1))
             side(shutter, thumb)
             coverPhoto = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); visibility = View.GONE }
@@ -583,11 +589,13 @@ class MainActivity : Activity() {
             shutter.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             count.postDelayed({ tick(s - 1) }, 1000)
         }
-        shoot = {
+        fun start(s: Int) {
             if (shutter.isEnabled) {
-                shutter.isEnabled = false; sheet.visibility = View.GONE; coverPhoto?.visibility = View.GONE; tick(prefs.getInt("timer", 0))
+                shutter.isEnabled = false; sheet.visibility = View.GONE; coverPhoto?.visibility = View.GONE; tick(s)
             }
         }
+        shoot = { start(prefs.getInt("timer", 0)) }
+        palmShoot = { if (cover.active || selfie) start(3) }
         shutter.setOnClickListener { shoot?.invoke() }
     }
 
@@ -668,7 +676,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL; topMargin = 8.dp
         })
         col.addView(label("ReaFilm · simulación física de película, revelada en el teléfono desde el RAW.\n\n" +
-            "Perfiles de película: spektrafilm (A. Volpato), CC BY-SA 4.0.\n" +
+            "Perfiles de película: spektrafilm (A. Volpato), CC BY-SA 4.0. Detección de la palma: MediaPipe, de Google, Apache 2.0.\n" +
             "Datos de grano: hojas técnicas de Kodak.", 12f, DIM))
         screen(ScrollView(this).apply { addView(col) })
     }
@@ -896,7 +904,7 @@ class MainActivity : Activity() {
         if (msg != null) { Log.i(TAG, msg); runOnUiThread { status.text = msg; status.visibility = View.VISIBLE } }
     }
 
-    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); cap?.release(); worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); if (palmOf.isInitialized()) palmOf.value.release(); cap?.release(); worker.shutdown(); super.onDestroy() }
 
     private fun runAdb() {
         val tv = TextView(this).apply { textSize = 12f; setPadding(32, 120, 32, 32); text = "Revelando…" }
