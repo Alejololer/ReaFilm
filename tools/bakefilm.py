@@ -324,8 +324,8 @@ def chart(models):
 # Halation: how much of the light bounced back from the base re-exposes each layer (red layer sits nearest the base).
 # Physical range for a film with no anti-halation layer: 0.16-0.5 of the red light. The glow's size follows the base
 # thickness (~65 µm per bounce, up to 3 bounces), not the film: hence one radius, 100 µm in the pyramid's terms.
-AH = {"strong": (0.015, 0.001, 0.0),  # Kodak still films: anti-halation backing, almost no halo
-      "weak": (0.08, 0.005, 0.0),
+AH = {"strong": (0.01, 0.0033, 0.0),  # Kodak still films: anti-halation backing, a small amber glow on lamps only
+      "weak": (0.08, 0.02, 0.0),     # red : green as in spektrafilm for these two
       "none": (0.20, 0.01, 0.0)}      # rem-jet removed (CineStill). Checked against real scans: night glow profile by
                                       # distance (7 scans, 35mmc) and sunlit edges (sillystill pair: none visible).
                                       # Green 1/20 of red: white core, orange ring, red falloff, as in the scans
