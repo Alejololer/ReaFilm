@@ -637,7 +637,7 @@ class MainActivity : Activity() {
             Thread {
                 val name = "foto_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 report {
-                    c.shoot(name); if (c.mirrored) rot = (rot + 180) % 360
+                    c.shoot(name); if (c.mirrored) rot = (360 - rot) % 360   // it looks back at the holder, like a front camera: turns the other way
                     if (under != null) c.overlay(under, name); last = name
                     val t0 = System.nanoTime()
                     File(dir, "$name.recipe.json").writeText(rc.toJson().put("rotation", rot).apply { if (under != null) put("sobre", under) }.toString())
