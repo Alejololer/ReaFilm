@@ -105,16 +105,16 @@ class Bench(private val ctx: Context) {
         val pCrystal = if (crystal) program("crystal.comp") else 0
 
         val layerM = FloatArray(9) { fm.getJSONArray("layer_matrix").getDouble(it).toFloat() }
-        val curves = fm.getJSONArray("curves")
-        val curveBuf = ByteBuffer.allocateDirect(curves.length() * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        for (k in 0 until curves.length()) {
-            val row = curves.getJSONArray(k)
+        val curves = fm.getJSONArray("curves"); val curves0 = fm.getJSONArray("curves0")   // rows 0 and 1: finish.comp
+        val curveBuf = ByteBuffer.allocateDirect(curves.length() * 32).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (cv in arrayOf(curves, curves0)) for (k in 0 until curves.length()) {
+            val row = cv.getJSONArray(k)
             for (c in 0 until 3) curveBuf.put(row.getDouble(c).toFloat())
             curveBuf.put(1f)
         }
         curveBuf.flip()
-        val texCurves = tex(curves.length(), 1, GL_RGBA16F, linear = true)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, curves.length(), 1, GL_RGBA, GL_FLOAT, curveBuf)
+        val texCurves = tex(curves.length(), 2, GL_RGBA16F, linear = true)
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, curves.length(), 2, GL_RGBA, GL_FLOAT, curveBuf)
         val dMax = fm.getJSONArray("d_max")
         val lutN = fm.getInt("lut_size")
         val lutBytes = ctx.assets.open("films/$film.lut").readBytes()
@@ -233,6 +233,8 @@ class Bench(private val ctx: Context) {
                 glUniformMatrix3fv(loc(pFinish, "uLayerM"), 1, true, layerM, 0)
                 sampler(pFinish, "uCurves", 2, texCurves)
                 glUniform2f(loc(pFinish, "uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
+                glUniform2f(loc(pFinish, "uLogE0"), fm.getDouble("log_e0_min").toFloat(), fm.getDouble("log_e0_max").toFloat())
+                glUniformMatrix3fv(loc(pFinish, "uCouplers"), 1, true, FloatArray(9) { fm.getJSONArray("couplers").getDouble(it).toFloat() }, 0)
                 image(texLayers, GL_RGBA16F)
                 dispatch(w, h)
             }

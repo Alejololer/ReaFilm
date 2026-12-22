@@ -10,20 +10,29 @@ uniform highp sampler2D uChroma;  // scene blurred to quarter res (pyramid level
 uniform highp sampler2D uChroma2; // 1/16 res (level 4): flat areas, where the 1/4 res colour still shows noise blotches
 layout(rgba16f, binding = 0) writeonly uniform highp image2D uOut;
 
-uniform highp sampler2D uCurves;  // 256 x 1: log10 exposure -> layer density (r, g, b = cyan, magenta, yellow layers)
+uniform highp sampler2D uCurves;  // 256 x 2: log10 exposure -> layer density (r, g, b = cyan, magenta, yellow layers)
+                                  // row 0: as measured on greys; row 1: without the couplers (own log E range)
 uniform vec2 uLogE;          // range of the curve texture: min, max
+uniform vec2 uLogE0;         // same, row 1
+uniform mat3 uCouplers;      // log E each layer (row) loses per unit of density of the others (column)
 uniform mat3 uLayerM;        // scene RGB -> exposure of each layer (film spectral sensitivities)
 uniform vec3 uHaloBack;      // share of each layer's light that bounces back from the base (red most)
 uniform float uHaloStrength; // 0 none, 1 real film, 2 double
 uniform vec3 uLayerGain;     // user colour control: red / blue layer exposure (1, 1, 1 = the real film)
 
-// Datasheet curve: layer exposure -> layer density.
-vec3 curve(vec3 e) {
+// Datasheet curve, one row of the texture: layer log exposure -> layer density.
+vec3 curve(vec3 logE, vec2 range, float row) {
+    vec3 t = (clamp((logE - range.x) / (range.y - range.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
+    return vec3(textureLod(uCurves, vec2(t.r, row), 0.0).r,
+                textureLod(uCurves, vec2(t.g, row), 0.0).g,
+                textureLod(uCurves, vec2(t.b, row), 0.0).b);
+}
+// DIR couplers: each layer's development holds the others back. Greys come out on the datasheet curve either way;
+// colours, where the layers differ, get further apart. ponytail: per pixel, without the ~20 µm the inhibitor travels
+// (2 px at 12 MP: a slight edge sharpening); blur d in between if that ever matters.
+vec3 develop(vec3 e) {
     vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
-    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * 255.0 + 0.5) / 256.0;
-    return vec3(textureLod(uCurves, vec2(t.r, 0.5), 0.0).r,
-                textureLod(uCurves, vec2(t.g, 0.5), 0.0).g,
-                textureLod(uCurves, vec2(t.b, 0.5), 0.0).b);
+    return curve(logE - uCouplers * curve(logE, uLogE, 0.25), uLogE0, 0.75);
 }
 
 void main() {
@@ -62,5 +71,5 @@ void main() {
     // After the halo, so the colour slider never moves where the halo starts.
     e *= uLayerGain;
 
-    imageStore(uOut, p, vec4(curve(e), 1.0));
+    imageStore(uOut, p, vec4(develop(e), 1.0));
 }

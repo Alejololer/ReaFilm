@@ -39,6 +39,9 @@ def film_colour(lin, meta, lut):
     grid = np.linspace(meta["log_e_min"], meta["log_e_max"], len(curves))
     loge = np.log10(np.maximum(e, 1e-9))
     d = np.stack([np.interp(loge[..., c], grid, curves[:, c]) for c in range(3)], -1)
+    curves0 = np.array(meta["curves0"], np.float32); grid0 = np.linspace(meta["log_e0_min"], meta["log_e0_max"], len(curves0))
+    loge = loge - d @ np.array(meta["couplers"], np.float32).reshape(3, 3).T
+    d = np.stack([np.interp(loge[..., c], grid0, curves0[:, c]) for c in range(3)], -1)
     n = lut.shape[0]
     x = np.clip(d / meta["lut_max"], 0, 1) * (n - 1)
     i0 = np.minimum(x.astype(np.int32), n - 2); f = x - i0

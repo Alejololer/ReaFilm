@@ -142,9 +142,9 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
         t.repeat_x = t.repeat_y = False
         return t
 
-    curves = np.array(fm["curves"], np.float32)
+    curves = np.array(fm["curves"] + fm["curves0"], np.float32)   # row 0, row 1
     curves4 = np.concatenate([curves, np.ones((len(curves), 1), np.float32)], 1)
-    tex_curves = tex((len(curves), 1), 4, "f2", curves4.astype(np.float16).tobytes())
+    tex_curves = tex((len(curves) // 2, 2), 4, "f2", curves4.astype(np.float16).tobytes())
     n = fm["lut_size"]
     tex_print = ctx.texture3d((n, n, n), 4, (ASSETS / "films" / f"{film}.lut").read_bytes())
     tex_print.filter = (moderngl.LINEAR, moderngl.LINEAR)
@@ -235,6 +235,7 @@ def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), densit
             setu(p, "uHaloStrength", float(halo)); setu(p, "uLayerM", mat3(fm["layer_matrix"]))
             setu(p, "uLayerGain", tuple(lab_gain(fm, lab, meta.get("luz_rgb")) * (2.0 ** (0.5 * color), 1.0, 2.0 ** (-0.5 * color))))
             sampler(p, "uCurves", 2, tex_curves); setu(p, "uLogE", (fm["log_e_min"], fm["log_e_max"]))
+            setu(p, "uLogE0", (fm["log_e0_min"], fm["log_e0_max"])); setu(p, "uCouplers", tuple(np.array(fm["couplers"]).reshape(3, 3).T.flatten()))
             tex_layers.bind_to_image(0, read=False, write=True)
             dispatch(p, (w, h))
 

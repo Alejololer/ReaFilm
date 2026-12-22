@@ -64,6 +64,8 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         glUniform3f(loc("uLayerGain"), g[0] * 2f.pow(0.5f * r.color), g[1], g[2] * 2f.pow(-0.5f * r.color))   // as Bench.kt
         glUniform1f(loc("uGain"), K * 2f.pow(r.ev))
         glUniform2f(loc("uLogE"), fm.getDouble("log_e_min").toFloat(), fm.getDouble("log_e_max").toFloat())
+        glUniform2f(loc("uLogE0"), fm.getDouble("log_e0_min").toFloat(), fm.getDouble("log_e0_max").toFloat())
+        glUniformMatrix3fv(loc("uCouplers"), 1, true, FloatArray(9) { fm.getJSONArray("couplers").getDouble(it).toFloat() }, 0)
         glUniform1f(loc("uLutMax"), fm.getDouble("lut_max").toFloat())
         val a = glGetAttribLocation(prog, "aPos")
         glEnableVertexAttribArray(a)
@@ -73,13 +75,13 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
 
     private fun loadFilm(id: String) {
         fm = JSONObject(context.assets.open("films/$id.json").bufferedReader().readText())
-        val curves = fm.getJSONArray("curves")
-        val buf = ByteBuffer.allocateDirect(curves.length() * 16).order(ByteOrder.nativeOrder()).asFloatBuffer()
-        for (k in 0 until curves.length()) { val row = curves.getJSONArray(k); for (c in 0 until 3) buf.put(row.getDouble(c).toFloat()); buf.put(1f) }
+        val curves = fm.getJSONArray("curves"); val curves0 = fm.getJSONArray("curves0")   // rows 0 and 1: finish.comp
+        val buf = ByteBuffer.allocateDirect(curves.length() * 32).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        for (cv in arrayOf(curves, curves0)) for (k in 0 until curves.length()) { val row = cv.getJSONArray(k); for (c in 0 until 3) buf.put(row.getDouble(c).toFloat()); buf.put(1f) }
         buf.flip()
         if (curveTex == 0) curveTex = IntArray(1).also { glGenTextures(1, it, 0) }[0]
         glBindTexture(GL_TEXTURE_2D, curveTex)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, curves.length(), 1, 0, GL_RGBA, GL_FLOAT, buf)
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, curves.length(), 2, 0, GL_RGBA, GL_FLOAT, buf)
         clampLinear(GL_TEXTURE_2D)
         val n = fm.getInt("lut_size")
         val lut = context.assets.open("films/$id.lut").readBytes()
@@ -122,15 +124,19 @@ uniform samplerExternalOES uCam;
 uniform highp sampler2D uCurves;
 uniform highp sampler3D uPrint;
 uniform mat3 uLayerM; uniform vec3 uLayerGain; uniform float uGain; uniform vec2 uLogE; uniform float uLutMax;
+uniform vec2 uLogE0; uniform mat3 uCouplers;
 in vec2 vUv; out vec4 o;
+vec3 curve(vec3 logE, vec2 range, float row) {   // = finish.comp
+    float n = float(textureSize(uCurves, 0).x);
+    vec3 t = (clamp((logE - range.x) / (range.y - range.x), 0.0, 1.0) * (n - 1.0) + 0.5) / n;
+    return vec3(texture(uCurves, vec2(t.r, row)).r, texture(uCurves, vec2(t.g, row)).g, texture(uCurves, vec2(t.b, row)).b);
+}
 void main() {
     vec3 c = texture(uCam, vUv).rgb;
     vec3 s = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c)) * uGain;
     vec3 e = (uLayerM * s) * uLayerGain;
     vec3 logE = log(max(e, vec3(1e-9))) / 2.302585;
-    float n = float(textureSize(uCurves, 0).x);
-    vec3 t = (clamp((logE - uLogE.x) / (uLogE.y - uLogE.x), 0.0, 1.0) * (n - 1.0) + 0.5) / n;
-    vec3 d = vec3(texture(uCurves, vec2(t.r, 0.5)).r, texture(uCurves, vec2(t.g, 0.5)).g, texture(uCurves, vec2(t.b, 0.5)).b);
+    vec3 d = curve(logE - uCouplers * curve(logE, uLogE, 0.25), uLogE0, 0.75);
     float ln = float(textureSize(uPrint, 0).x);
     o = vec4(texture(uPrint, (clamp(d / uLutMax, 0.0, 1.0) * (ln - 1.0) + 0.5) / ln).rgb, 1.0);
 }"""

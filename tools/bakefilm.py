@@ -104,6 +104,12 @@ def layer_densities(spectral_minus_base, dye):
     return np.linalg.lstsq(dye, spectral_minus_base, rcond=None)[0]
 
 
+SMOOTH = 0.15    # sigma in log E of that correction: point by point it left small breaks in the grey scale
+# DIR couplers: a layer that develops releases an inhibitor that holds the others (and itself) back, which is what gives
+# colour negative its saturation. Greys are unchanged by construction. log E lost by the row layer per unit of density
+# of the column layer (cyan, magenta, yellow). Values: spektrafilm's default for negatives x COUPLERS.
+COUPLERS = 0.75
+DIR = np.array([[.336, .154, .168], [.353, .319, .226], [.302, .353, .273]])
 MAX_FIX = 0.4    # largest density correction, about what masking couplers do
 
 
@@ -137,12 +143,27 @@ def neutral_balance(curves, le, grey_log_e, to_linear, iters=12):
     good = (np.abs(err(d)).max(1) < 0.03) & (np.abs(corr).max(1) < MAX_FIX)
     good &= (le >= np.log10(2.0 ** -6)) & (le <= np.log10(2.0 ** 4))
     idx = np.flatnonzero(good)
+    step = le[1] - le[0]; n = int(4 * SMOOTH / step)
     for c in (0, 2):
-        d[:, c] = np.maximum(d0[:, c] + np.interp(np.arange(len(le)), idx, corr[idx, c]), 0)  # ends held constant
+        fix = np.interp(np.arange(len(le)), idx, corr[idx, c])                   # ends held constant
+        k = np.exp(-.5 * (np.arange(-n, n + 1) * step / SMOOTH) ** 2)            # a mask is smooth in log E
+        d[:, c] = np.maximum(d0[:, c] + np.convolve(np.pad(fix, n, mode="edge"), k / k.sum(), "valid"), 0)
     d[:, 1] = dg
     d = np.maximum.accumulate(d, 0)                 # characteristic curves never go down
     # back to each layer's own log E axis
     return np.stack([np.interp(le - shift[i], le, d[:, i]) for i in range(3)], 1)
+
+
+
+def before_couplers(curves, le, shift, K):
+    """Curves without the inhibition between layers, on their own log E grid, such that greys still land on `curves`.
+    shift: log E of the grey in each layer relative to the first argument's axis (grey under the film's own light)."""
+    t = np.linspace(le[0] - 3, le[-1] + 3, 6000)
+    dg = np.stack([np.interp(t + shift[i], le, curves[:, i]) for i in range(3)], 1)   # grey scale: density of each layer
+    lp = t[:, None] + shift - dg @ K.T                                                # log E each layer really develops
+    assert (np.diff(lp, axis=0) > 0).all(), "couplers too strong for these curves: exposure folds back"
+    le0 = np.linspace(le[0] - (dg @ K.T).max(), le[-1], len(le))
+    return le0, np.stack([np.interp(le0, lp[:, i], dg[:, i]) for i in range(3)], 1)
 
 
 def wratten25(wl=WL):
@@ -197,8 +218,13 @@ def bake(film_name, paper_name, spec=None):
     le = F["log_exposure"]; curves = np.nan_to_num(F["density_curves"])
     dmax = curves.max(0)
 
-    def neg_density(log_e):  # per-layer curve lookup
-        return np.array([np.interp(log_e[i], le, curves[:, i]) for i in range(3)])
+    def neg_density(log_e, x=le, y=None):  # per-layer curve lookup
+        y = curves if y is None else y
+        return np.array([np.interp(log_e[i], x, y[:, i]) for i in range(3)])
+
+    def develop(log_e):  # curve + couplers, as finish.comp
+        d = neg_density(log_e)
+        return neg_density(log_e - np.tensordot(K, d, 1), le0, curves0)
 
     # Printer lights: a lab prints the properly exposed grey (under the film's light) to the paper's mid grey.
     pdye = np.nan_to_num(P["channel_density"]); pbase = np.nan_to_num(P["base_density"])
@@ -236,6 +262,8 @@ def bake(film_name, paper_name, spec=None):
         return np.where(rgb <= 0.0031308, 12.92 * rgb, 1.055 * rgb ** (1 / 2.4) - 0.055)
 
     curves = neutral_balance(curves, le, np.log10(grey_ref), to_linear)
+    K = DIR * COUPLERS
+    le0, curves0 = before_couplers(curves, le, np.log10(grey_ref), K)
     dmax = curves.max(0)
 
     lut_max = float(np.ceil(dmax.max() * 10) / 10)
@@ -244,6 +272,8 @@ def bake(film_name, paper_name, spec=None):
     lut = to_display(dn)                                        # 33 x 33 x 33 x 3
     meta = dict(film=fi["name"], paper=pi["name"], layer_matrix=m.flatten().tolist(),
                 log_e_min=float(le[0]), log_e_max=float(le[-1]), curves=curves.round(5).tolist(),
+                curves0=curves0.round(5).tolist(), log_e0_min=float(le0[0]), log_e0_max=float(le0[-1]),
+                couplers=K.flatten().round(5).tolist(),
                 d_max=dmax.round(4).tolist(), lut_size=LUT_N, lut_max=lut_max,
                 source="spektrafilm (A. Volpato), CC BY-SA 4.0",
                 nombre=spec.get("nombre", fi["name"]), descripcion=spec.get("descripcion", ""),
@@ -252,7 +282,7 @@ def bake(film_name, paper_name, spec=None):
                 halo_radius_um=spec.get("halo_radius_um", 100.0),
                 # the lab: scene RGB (luminance 1) of the light this film is made for, and of the Día / Noche settings
                 luz_ref=light_rgb(fi["reference_illuminant"]), luz_dia=light_rgb("D55"), luz_noche=light_rgb("T"))
-    return meta, lut, (m, neg_density, to_display)
+    return meta, lut, (m, develop, to_display)
 
 
 def write(meta, lut, out_name):
