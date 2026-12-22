@@ -397,7 +397,7 @@ class Bench(private val ctx: Context) {
             val l = when (lab) { "dia" -> v("luz_dia"); "noche" -> v("luz_noche"); else -> luz } ?: return floatArrayOf(1f, 1f, 1f)
             val r = layers(fm, v("luz_ref")); val e = layers(fm, l)
             val g = DoubleArray(3) { r[it] / maxOf(e[it], 1e-4) }
-            return FloatArray(3) { (g[it] / g[1]).coerceIn(1 / LAB_MAX, LAB_MAX).toFloat() }
+            return FloatArray(3) { (g[1] * (g[it] / g[1]).coerceIn(1 / LAB_MAX, LAB_MAX)).toFloat() }
         }
         fun layers(fm: JSONObject, rgb: DoubleArray) = fm.getJSONArray("layer_matrix").let { m ->
             DoubleArray(3) { i -> (0..2).sumOf { m.getDouble(3 * i + it) * rgb[it] } } }

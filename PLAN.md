@@ -432,6 +432,19 @@ Prueba con las 27 fotos (21-12):
 
 - spektrafilm deja un residual suave (±3–6 alrededor del gris medio). El nuestro sube y baja paso a paso (+2, −6, +3): eso no es física. **Comprobado (A/B):** horneando Tungsteno 800 sin las curvas de balance de gris (`neutral_balance` en `bakefilm.py`), la diferencia entre la v2 y la película con su propia luz queda suave y chica (±0,4…1,7 en todos los pasos, contra +2,4/−5,9/+3,1 con las curvas). Los quiebres están en esas curvas, que hoy no se ven porque cada película se usa con su propia luz. **Trabajo extra:** que `neutral_balance` dé curvas suaves (ajuste suave en log E en vez de la corrección punto a punto con cortes) y comparar la escala contra spektrafilm a 3200 K con `y/m_filter_shift` para que el gris medio quede neutro. Hasta entonces la v2 se ve peor que la v1.
 
+**Cerrado (21-12, noche): se queda la v1, y se probó contra una copiadora de verdad.** Patrón: spektrafilm con los filtros Y/M y la exposición de su ampliadora ajustados hasta que el gris medio sale neutro y con L\* 55, sin velo y con el blanco del papel igualado. Diferencia media de a\*b\* en la escala de grises (−4…+4 pasos):
+
+| Caso | v1 (la de la app) | v2 (luz de copiadora) |
+|---|---|---|
+| Tungsteno 800 con luz de día | **1,7** | 3,0 |
+| Retrato 400 con bombillo | **2,5** | 2,9 |
+| Tungsteno 800 con bombillo (luz propia) | 1,6 | 1,7 |
+| Retrato 400 de día (luz propia) | 2,0 | 1,9 |
+
+- Suavizar las curvas de balance (0,15 y 0,3 en log E) no cambia la decisión: v2 mejora con Retrato 400, pero sigue peor con Tungsteno 800 de día (3,1 y 2,8 contra 1,9 y 2,2).
+- Lo que sí estaba mal era el brillo con luz cruzada: corregido (ver CAMBIOS.md).
+- **Corrección:** la fila de spektrafilm de la tabla de arriba (Vision3 500T "a 5500 K") no vale. spektrafilm adapta el blanco de la entrada a la luz propia de la película, así que esa fila era la película con su propia luz. Deshaciendo esa adaptación, sin corregir sale azul (b\* −40), como debe.
+
 *2. Luz mezclada: un laboratorio real tampoco la arregla; lo que se automatiza es avisar.*
 - El laboratorio y los escáneres (Frontier, Noritsu) corrigen **una vez por fotograma**. Con ventana y bombillo, la película real queda con dos colores: eso es la película, no un error. Corregir por zonas existe ([Afifi et al., WACV 2022](https://openaccess.thecvf.com/content/WACV2022/html/Afifi_Auto_White-Balance_Correction_for_Mixed-Illuminant_Scenes_WACV_2022_paper.html), una red neuronal que mezcla varios balances por píxel), pero ningún laboratorio de película puede hacerlo. Si algún día se agrega, sería un efecto "imposible", no Automático.
 - Lo que sí: **detectar** la luz mezclada y decirlo. Prueba con 12 fotos: color de la luz por zona (48 zonas, píxeles claros), dispersión entre zonas en log2 de K:

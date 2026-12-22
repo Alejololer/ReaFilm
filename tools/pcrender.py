@@ -74,14 +74,14 @@ def noise_weights(s):
 
 def lab_gain(fm, lab, luz):
     """The lab's colour correction, as exposure per layer: what brings a grey under light `luz` to where the film's own
-    light puts it. Green stays put, so brightness doesn't move. auto = the light the phone measured (none: untouched).
+    light puts it, colour and brightness (a lab prints the grey to the same density). auto = the light the phone measured (none: untouched).
     Clamped: under sodium the blue layer sees almost nothing and no lab could bring it back either. = Bench.labGain"""
     luz = {"auto": luz, "dia": fm["luz_dia"], "noche": fm["luz_noche"]}[lab]
     if luz is None:
         return np.ones(3)
     M = np.array(fm["layer_matrix"]).reshape(3, 3)
     g = (M @ fm["luz_ref"]) / np.maximum(M @ luz, 1e-4)
-    return np.clip(g / g[1], 1 / LAB_MAX, LAB_MAX)
+    return g[1] * np.clip(g / g[1], 1 / LAB_MAX, LAB_MAX)
 
 
 def render(name, film, halo=1.0, grain=1.0, runs=1, seed_run=0, exact=(), density=False, crop=None, scene=None,
