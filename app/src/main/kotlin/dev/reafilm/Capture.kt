@@ -115,6 +115,10 @@ class Capture(private val ctx: Context) {
         }, h)
     }
 
+    private var burstEnd = 0L; private var settledAt = 0L
+    private var settled: TotalCaptureResult? = null   // the last normal frame exposed by a rested auto-exposure
+    private val SETTLE_MS = 1200L
+
     /** A burst in memory, not yet on disk. [mirrored]: it came mirrored and [save] put it right. */
     class Shot(val raws: MutableList<ByteArray>, val rs: List<TotalCaptureResult>, val jpeg: ByteArray?) { var mirrored = false }
 
@@ -125,13 +129,22 @@ class Capture(private val ctx: Context) {
     fun grab(): Shot {
         val c = cam ?: error("cámara cerrada")
         val s = session ?: error("cámara cerrada")
-        val ae = last ?: error("la exposición automática aún no arranca")
+        // Right after a burst the phone's auto-exposure is thrown off by our very short frames. Shots in quick succession
+        // reuse the exposure of the one before, measured again (after a pause) every 3 s.
+        val now = System.nanoTime(); val since = (now - burstEnd) / 1_000_000; val known = settled
+        val fast = known != null && since < SETTLE_MS && now - settledAt < 3_000_000_000
+        if (!fast && burstEnd != 0L && since < SETTLE_MS) Thread.sleep(SETTLE_MS - since)
+        val ae = (if (fast) known else last) ?: error("la exposición automática aún no arranca")
         val exp = ae.get(CaptureResult.SENSOR_EXPOSURE_TIME)!!
         val iso = ae.get(CaptureResult.SENSOR_SENSITIVITY)!!
         val minExp = ch.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)!!.lower
 
         val normal = c.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
             addTarget(raw.surface); addTarget(jpeg.surface)
+            if (fast) {
+                set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
+                set(CaptureRequest.SENSOR_EXPOSURE_TIME, exp); set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            }
             set(CaptureRequest.JPEG_QUALITY, 95.toByte())   // no JPEG_ORIENTATION: same sensor orientation as the RAW
             set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
         }
@@ -159,6 +172,7 @@ class Capture(private val ctx: Context) {
         val res = List(3) { results.poll(5, SECONDS) ?: error("sin resultado de captura") }
         val imgs = List(3) { images.poll(5, SECONDS) ?: error("sin imagen RAW") }
         val rs = imgs.map { img -> res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == img.timestamp } }
+        burstEnd = System.nanoTime(); if (!fast) { settled = rs[0]; settledAt = burstEnd }
         val raws = imgs.map { img -> bayer(img).also { img.close() } }
         val jpg = jpegs.poll(5, SECONDS)?.let { j -> val b = j.planes[0].buffer; ByteArray(b.remaining()).also(b::get).also { j.close() } }
         return Shot(raws.toMutableList(), rs, jpg)
