@@ -177,6 +177,25 @@ class Capture(private val ctx: Context) {
         return report.toString().also { File(dir, "$name.report.txt").writeText(it) }
     }
 
+    /** Double exposure: adds the light of [under] to [name]'s working copies, half and half (each shot a stop under, as one
+     *  does with film). Where either frame is clipped the sum stays clipped, so the engine takes it from the short frame.
+     *  The DNGs stay as shot. */
+    fun overlay(under: String, name: String) {
+        val white = JSONObject(File(dir, "$name.json").readText()).getDouble("white").toInt()
+        for ((suffix, clip) in listOf("" to (white * 0.95).toInt(), ".short" to white)) {
+            val fa = File(dir, "$under$suffix.u16"); val fb = File(dir, "$name$suffix.u16")
+            if (!fa.exists() || fa.length() != fb.length()) error("no se pudo sumar la exposición anterior")
+            val a = fa.readBytes(); val b = fb.readBytes()
+            for (i in 0 until b.size step 2) {
+                val x = (a[i].toInt() and 255) or ((a[i + 1].toInt() and 255) shl 8)
+                val y = (b[i].toInt() and 255) or ((b[i + 1].toInt() and 255) shl 8)
+                val s = if (x >= clip || y >= clip) maxOf(x, y) else (x + y + 1) / 2
+                b[i] = s.toByte(); b[i + 1] = (s shr 8).toByte()
+            }
+            fb.writeBytes(b)
+        }
+    }
+
     /** RAW_SENSOR plane -> tightly packed little-endian uint16 rows. */
     private fun bayer(img: Image): ByteArray {
         val p = img.planes[0]; val b = p.buffer; val w = img.width; val h = img.height

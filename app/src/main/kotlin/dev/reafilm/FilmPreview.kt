@@ -3,6 +3,8 @@ package dev.reafilm
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES
+import android.opengl.EGL14
+import android.opengl.EGLSurface
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
 import android.util.Size
@@ -21,6 +23,11 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     GLSurfaceView(ctx), GLSurfaceView.Renderer {
     @Volatile var recipe = Recipe()
     @Volatile var luz = doubleArrayOf(1.0, 1.0, 1.0)   // light the phone measures (scene RGB)
+    /** A second screen (the cover display) that shows the same picture, whole; [coverTurn] 180 if it hangs upside down. */
+    @Volatile var cover: Surface? = null
+    @Volatile var coverTurn = false
+    private var coverOf: Surface? = null; private var coverEgl: EGLSurface = EGL14.EGL_NO_SURFACE
+    private var vw = 0; private var vh = 0
     private lateinit var st: SurfaceTexture
     private var prog = 0; private var camTex = 0; private var curveTex = 0; private var lutTex = 0
     private var film: String? = null
@@ -45,7 +52,7 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         onSurface(Surface(st))
     }
 
-    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) = glViewport(0, 0, w, h)
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { vw = w; vh = h }
 
     override fun onDrawFrame(gl: GL10?) {
         st.updateTexImage(); st.getTransformMatrix(texM)   // includes the sensor's rotation
@@ -70,7 +77,42 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         val a = glGetAttribLocation(prog, "aPos")
         glEnableVertexAttribArray(a)
         glVertexAttribPointer(a, 2, GL_FLOAT, false, 0, quad)
+        glViewport(0, 0, vw, vh); glUniform2f(loc("uFlip"), 1f, 1f)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        drawCover()
+    }
+
+    fun dropCover() {
+        if (coverEgl != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(EGL14.eglGetCurrentDisplay(), coverEgl)
+        coverEgl = EGL14.EGL_NO_SURFACE; coverOf = null
+    }
+
+    /** Same program and textures, onto the cover display, mirrored: whoever poses sees themself as in a mirror. */
+    private fun drawCover() {
+        val dpy = EGL14.eglGetCurrentDisplay(); val ctx = EGL14.eglGetCurrentContext()
+        val main = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        val want = cover
+        if (want !== coverOf) {
+            if (coverEgl != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, coverEgl)
+            coverEgl = EGL14.EGL_NO_SURFACE; coverOf = want
+            if (want != null && want.isValid) {
+                val id = IntArray(1); EGL14.eglQueryContext(dpy, ctx, EGL14.EGL_CONFIG_ID, id, 0)
+                val cfg = arrayOfNulls<android.opengl.EGLConfig>(1)
+                EGL14.eglChooseConfig(dpy, intArrayOf(EGL14.EGL_CONFIG_ID, id[0], EGL14.EGL_NONE), 0, cfg, 0, 1, IntArray(1), 0)
+                coverEgl = runCatching { EGL14.eglCreateWindowSurface(dpy, cfg[0], want, intArrayOf(EGL14.EGL_NONE), 0) }.getOrNull() ?: EGL14.EGL_NO_SURFACE
+            }
+        }
+        if (coverEgl == EGL14.EGL_NO_SURFACE || !EGL14.eglMakeCurrent(dpy, coverEgl, coverEgl, ctx)) return
+        val s = IntArray(2)
+        EGL14.eglQuerySurface(dpy, coverEgl, EGL14.EGL_WIDTH, s, 0); EGL14.eglQuerySurface(dpy, coverEgl, EGL14.EGL_HEIGHT, s, 1)
+        EGL14.eglSwapInterval(dpy, 0)                       // never make the viewfinder wait for the other screen
+        glClearColor(0f, 0f, 0f, 1f); glClear(GL_COLOR_BUFFER_BIT)
+        val w = minOf(s[0], s[1] * 3 / 4); val h = w * 4 / 3  // the whole frame: what will be in the photo
+        glViewport((s[0] - w) / 2, (s[1] - h) / 2, w, h)
+        glUniform2f(loc("uFlip"), if (coverTurn) 1f else -1f, if (coverTurn) -1f else 1f)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+        EGL14.eglSwapBuffers(dpy, coverEgl)
+        EGL14.eglMakeCurrent(dpy, main, main, ctx)
     }
 
     private fun loadFilm(id: String) {
@@ -115,8 +157,8 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     companion object {
         const val K = 1.08f   // phone preview (linearised sRGB) -> scene-linear, median of 9 JPEG+RAW pairs
         private const val VS = """#version 300 es
-in vec2 aPos; uniform mat4 uTex; out vec2 vUv;
-void main() { vUv = (uTex * vec4(aPos * 0.5 + 0.5, 0.0, 1.0)).xy; gl_Position = vec4(aPos, 0.0, 1.0); }"""
+in vec2 aPos; uniform mat4 uTex; uniform vec2 uFlip; out vec2 vUv;
+void main() { vUv = (uTex * vec4(aPos * 0.5 + 0.5, 0.0, 1.0)).xy; gl_Position = vec4(aPos * uFlip, 0.0, 1.0); }"""
         private const val FS = """#version 300 es
 #extension GL_OES_EGL_image_external_essl3 : require
 precision highp float;

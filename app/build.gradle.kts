@@ -9,8 +9,8 @@ android {
         applicationId = "dev.reafilm"
         minSdk = 29 // Android 10+: GLES 3.1 compute is near-universal there
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
     buildTypes {
         release {

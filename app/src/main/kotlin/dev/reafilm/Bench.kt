@@ -392,6 +392,26 @@ class Bench(private val ctx: Context) {
             cr.openOutputStream(uri)!!.use(write)
             return uri
         }
+        /** Copies a photo's RAWs to Download/ReaFilm, where they outlive the app. False if they were already there. */
+        fun exportRaw(ctx: Context, dir: File, name: String): Boolean {
+            val cr = ctx.contentResolver; val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI; var any = false
+            for (f in listOf(File(dir, "$name.dng"), File(dir, "${name}_short.dng"))) {
+                if (!f.exists()) continue
+                val there = cr.query(base, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} = ? AND ${MediaStore.MediaColumns.SIZE} = ?",
+                    arrayOf(f.name, "Download/ReaFilm/", f.length().toString()), null)?.use { it.count > 0 } ?: false
+                if (there) continue
+                val uri = cr.insert(base, ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, f.name); put(MediaStore.MediaColumns.MIME_TYPE, "image/x-adobe-dng")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/ReaFilm"); put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }) ?: error("no se pudo escribir en Descargas")
+                try {
+                    cr.openOutputStream(uri)!!.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 20) } }
+                    cr.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                } catch (e: Exception) { cr.delete(uri, null, null); throw e }   // no half copies (phone full)
+                any = true
+            }
+            return any
+        }
         /** The lab's colour correction, as exposure per layer: brings a grey under light [luz] (scene RGB) to where the
          *  film's own light puts it. auto = the light the phone measured (null: untouched). = pcrender.lab_gain */
         fun labGain(fm: JSONObject, lab: String, luz: DoubleArray?): FloatArray {
