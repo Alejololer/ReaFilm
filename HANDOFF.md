@@ -4,6 +4,14 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 ## Estado al 21-12-2026, noche (lo más reciente; manda sobre lo de abajo)
 
+**22-12: interfaz rehecha, en `main` e instalada en el teléfono, sin publicar** (el Release sigue siendo la 0.3 anterior):
+- Un solo concepto: **Presets | Personalizado**, desde la barra "Cambiar". Ya no hay rollos, contador de 36 ni palanca. Se quitaron 7 variantes de fábrica (Noche neón, Cálido…).
+- "Tipo de luz" (antes laboratorio) está en Ajustes; si no es automática, la cámara lo avisa.
+- "Mezclar dos fotos" (antes "pasar la foto a mano") se activa a propósito, deja una sola foto y se apaga sola. La clave vieja `manualWind` se ignora. Si la app se cierra a mitad, la primera foto se revela sola.
+- Texto sin jerga: el dueño no es fotógrafo; cada término se cambia o se explica.
+- Falta probar: teléfono cerrado de verdad (y su gesto de volver), palma real, permiso de cámara denegado, revelado en la PC con esta interfaz.
+- Al publicar: subir `versionCode`/`versionName`, rehacer el Release y corregir en el caso de estudio la frase de "doblarlo puede pasar la foto".
+
 **App 0.3, probada en el Z Flip 7:** halo físico, laboratorio fiel, acopladores entre capas, ejemplos rehechos. Funciones nuevas (`Flip.kt`, `MainActivity.kt`): pantalla externa con visor, cuenta atrás y foto; modo mesa y visor de cintura; pasar la foto con la palanca o la bisagra; doble exposición si no la pasas (solo en el teléfono, no en la PC); temporizador; volumen como disparador; RAW a Descargas; diseño para el teléfono cerrado (visor en espejo, tocar = disparar).
 
 **Pendientes y publicación:**

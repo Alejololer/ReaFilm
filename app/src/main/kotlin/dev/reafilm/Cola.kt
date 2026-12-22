@@ -70,7 +70,7 @@ object Cola {
             try {
                 val j = JSONObject(f.readText()); val md = j.optString("pendiente", "rapido"); val tries = j.optInt("intentos")
                 if (tries >= 2) {   // it already failed, or took the app down with it, twice
-                    j.remove("pendiente"); f.writeText(j.toString()); error("no se pudo revelar; su RAW sigue en el teléfono")
+                    j.remove("pendiente"); f.writeText(j.toString()); error("no se pudo revelar; su archivo original sigue en el teléfono")
                 }
                 f.writeText(j.put("intentos", tries + 1).toString())
                 val r = Recipe.fromJson(j); val rot = j.optInt("rotation", 90); val prefs = app.getSharedPreferences("reafilm", Context.MODE_PRIVATE)

@@ -14,20 +14,10 @@ import java.lang.reflect.Proxy
 class Hinge(ctx: Context, private val onAngle: (Float) -> Unit) : SensorEventListener {
     private val sm = ctx.getSystemService(SensorManager::class.java)
     private val s: Sensor? = sm.getDefaultSensor(36)   // Sensor.TYPE_HINGE_ANGLE, API 30
-    val exists get() = s != null
     fun start() { s?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) } }
     fun stop() = sm.unregisterListener(this)
     override fun onSensorChanged(e: SensorEvent) = onAngle(e.values[0])
     override fun onAccuracyChanged(s: Sensor?, a: Int) {}
-}
-
-/** The gesture that advances the film: fold a bit (25°) and open again (20°). */
-class Wind(private val onWind: () -> Unit) {
-    private var hi = 0f; private var lo = 0f; private var down = false
-    fun angle(a: Float) {
-        if (!down) { hi = maxOf(hi, a); if (a < hi - 25) { down = true; lo = a } }
-        else { lo = minOf(lo, a); if (a > lo + 20) { down = false; hi = a; onWind() } }
-    }
 }
 
 /** Dual screen: a view on the cover display while the app runs inside (Galaxy Z Flip and other phones whose system
