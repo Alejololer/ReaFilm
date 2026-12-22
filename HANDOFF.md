@@ -8,8 +8,10 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 **Falta antes de publicar:**
 1. Una foto con una **lámpara encendida dentro del cuadro**: confirmar `"luces_medidas": true` en su `.json`. Sin eso el halo de noche usa la estimación.
-2. Probar con el teléfono **cerrado de verdad** (solo se simuló con `cmd device_state state 4`): que One UI deje abrir la app en la pantalla externa, y la orientación del visor y de la foto. También pasar la foto con la bisagra.
-3. **Palma = cuenta de 3 s** (`Palm.kt`, MediaPipe): hecha, corre a 19 ms por cuadro. **Falta probarla con una mano de verdad** (distancia, falsos positivos). Solo analiza con la pantalla externa en uso; con la principal sola, nada. La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK. El APK pasó de 3,6 a 31 MB.
+2. Repetir un **selfie con el teléfono cerrado de verdad**: ya no debe salir azul (el RAW llega en espejo y ahora se endereza; solo se probó con un RAW espejado a propósito) y el visor debe verse como un espejo, no al revés. También pasar la foto con la bisagra.
+3. **Pantalla externa a medio doblar** (botón FUERA): arreglada y probada con el estado simulado; falta confirmarla en la mano. Había dos fallos: la app se recreaba en bucle y la cámara no se reabría al volver a la app.
+   - Palma = cuenta de 3 s: **confirmada por el usuario**. La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK. El APK pasó de 3,6 a 31 MB.
+   - Rollos, Presets y Ajustes rediseñados: una hoja con tres pestañas, tarjetas con foto de ejemplo y texto legible. Falta la opinión del usuario.
 4. Publicar: Release en GitHub con el APK y subir la rama `caso-reafilm` de la web (textos e imágenes ya al día, sin subir). Ya autorizado, después de lo anterior. Sin crédito al artista del reel; el de spektrafilm sí va.
 
 ## Qué es

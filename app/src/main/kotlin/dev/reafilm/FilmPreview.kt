@@ -33,6 +33,8 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     private var watchProg = 0; private var watchFbo = 0; private var watchedAt = 0L
     private var coverOf: Surface? = null; private var coverEgl: EGLSurface = EGL14.EGL_NO_SURFACE
     private var vw = 0; private var vh = 0
+    /** Where the camera draws. Outlives the window's surface: after a trip to another app or display the camera must be reopened on it. */
+    @Volatile var camera: Surface? = null; private set
     private lateinit var st: SurfaceTexture
     private var prog = 0; private var camTex = 0; private var curveTex = 0; private var lutTex = 0
     private var film: String? = null
@@ -54,7 +56,7 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
             setOnFrameAvailableListener { requestRender() }
         }
         film = null
-        onSurface(Surface(st))
+        onSurface(Surface(st).also { camera = it })
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) { vw = w; vh = h }

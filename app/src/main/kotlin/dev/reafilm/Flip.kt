@@ -40,13 +40,14 @@ class Cover(private val act: Activity, private val onState: (available: Boolean,
     }.onFailure { Log.i(TAG, "sin pantalla externa: $it") }.getOrNull()
     private val iface = runCatching { Class.forName("androidx.window.extensions.area.WindowAreaComponent") }.getOrNull()
     private val consumer = runCatching { Class.forName("androidx.window.extensions.core.util.function.Consumer") }.getOrNull()
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
     private var available = false
     private var view: ((Context) -> View)? = null
     var active = false; private set
 
     private fun listen(f: (Any?) -> Unit): Any = Proxy.newProxyInstance(consumer!!.classLoader, arrayOf(consumer)) { p, m, a ->
         when (m.name) {
-            "accept" -> { act.runOnUiThread { runCatching { f(a[0]) }.onFailure { Log.w(TAG, "pantalla externa", it) } }; null }
+            "accept" -> { ui.post { runCatching   /* always later: the system may call back while this is being built */ { f(a[0]) }.onFailure { Log.w(TAG, "pantalla externa", it) } }; null }
             "hashCode" -> System.identityHashCode(p); "equals" -> p === a[0]; else -> "ReaFilm"
         }
     }

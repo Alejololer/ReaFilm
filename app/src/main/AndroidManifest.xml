@@ -3,7 +3,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- cleartext: the PC link is plain HTTP inside the home network, to addresses PcLink.isLocal accepts -->
-    <application android:usesCleartextTraffic="true" android:label="ReaFilm" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
+    <application android:theme="@android:style/Theme.DeviceDefault.NoActionBar" android:usesCleartextTraffic="true" android:label="ReaFilm" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher">
         <!-- in the phone's system, for the cover display of foldables (Flip.kt) -->
         <uses-library android:name="androidx.window.extensions" android:required="false" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask" android:screenOrientation="portrait">

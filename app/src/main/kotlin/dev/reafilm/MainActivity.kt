@@ -112,6 +112,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("reafilm", MODE_PRIVATE) }
     private val films by lazy {
         assets.list("films")!!.filter { it.endsWith(".json") }.map { it.removeSuffix(".json") }
+            .sortedBy { BOX.keys.indexOf(it) }   // real stocks first, then the experiments
             .map { it to JSONObject(assets.open("films/$it.json").bufferedReader().readText()) }
     }
     /** The loaded film + the 5 controls, used for the next shot. */
@@ -130,6 +131,7 @@ class MainActivity : Activity() {
         set(v) = prefs.edit().putInt("roll", v).apply()
     private val dir by lazy { getExternalFilesDir(null)!! }
     private val worker = Executors.newSingleThreadExecutor()   // one EGL context at a time for re-developing
+    private val camWork = Executors.newSingleThreadExecutor()   // camera opened and closed in order
     private var deviceDeg = 0
     private var onCamera = false
     /** Set while the camera screen is up: take a photo (after the self-timer), and advance the film. */
@@ -138,12 +140,13 @@ class MainActivity : Activity() {
     /** Half-folded: 0 flat, 1 table (viewfinder above the fold), 2 waist-level (viewfinder below it, looking down). */
     private var fold = 0
     private var onFold: ((Int) -> Unit)? = null
+    private var onAngle: ((Float) -> Unit)? = null
     private var waist: Boolean
         get() = prefs.getBoolean("waist", false)
         set(v) = prefs.edit().putBoolean("waist", v).apply()
     private val wind = Wind { windOn?.invoke() }
     private val hinge by lazy { Hinge(this) { a ->
-        wind.angle(a)
+        wind.angle(a); onAngle?.invoke(a)
         // only phones that fold across (Flip); with some slack so the layout doesn't flicker around the limit
         val m = resources.displayMetrics
         val half = m.heightPixels > 1.8 * m.widthPixels && a > 50 && a < if (fold > 0) 155f else 140f
@@ -231,7 +234,7 @@ class MainActivity : Activity() {
 
     /** Every screen: body colour, drawn clear of the status and gesture bars (edge-to-edge on Android 15+). */
     private fun screen(v: View) {
-        if (!onCamera) { shoot = null; palmShoot = null; windOn = null; onFold = null; coverState = null; cover.end() }
+        if (!onCamera) { shoot = null; palmShoot = null; onAngle = null; windOn = null; onFold = null; coverState = null; cover.end() }
         v.setBackgroundColor(BODY); v.fitsSystemWindows = true; setContentView(v)
     }
 
@@ -251,9 +254,11 @@ class MainActivity : Activity() {
         val loads = ArrayList<(Recipe) -> Unit>()
         fun row(name: String, lo: Float, hi: Float, get: (Recipe) -> Float, set: (Recipe, Float) -> Recipe, fmt: String) {
             val steps = 40
-            val txt = label("", 12f).apply { gravity = Gravity.START; setPadding(8.dp, 8.dp, 8.dp, 0) }
+            val head = LinearLayout(this).apply { setPadding(12.dp, 12.dp, 12.dp, 0) }
+            head.addView(text(name, 14f), LinearLayout.LayoutParams(0, -2, 1f))
+            val value = text("", 14f, AMBER); head.addView(value)
             val sb = SeekBar(this).apply { max = steps; progressTintList = ColorStateList.valueOf(AMBER); thumbTintList = ColorStateList.valueOf(CREAM); contentDescription = name }
-            fun show(v: Float) { txt.text = "$name   ${fmt.format(v)}" }
+            fun show(v: Float) { value.text = fmt.format(v) }
             loads += { x -> get(x).let { sb.progress = ((it - lo) / (hi - lo) * steps).roundToInt(); show(it) } }
             sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
@@ -263,24 +268,28 @@ class MainActivity : Activity() {
                 override fun onStartTrackingTouch(s: SeekBar) {}
                 override fun onStopTrackingTouch(s: SeekBar) = onRelease(r)
             })
-            box.addView(txt); box.addView(sb, LinearLayout.LayoutParams(-1, 36.dp))
+            box.addView(head); box.addView(sb, LinearLayout.LayoutParams(-1, 36.dp))
         }
-        val lab = label("", 12f).apply { gravity = Gravity.START; background = plate(8, BODY) }
-        loads += { x -> lab.text = "LABORATORIO  ⟳  " + when (x.lab) {
-            "dia" -> "DÍA\nequilibra para sol; con bombillos sale naranja"
-            "noche" -> "NOCHE\nequilibra para bombillos; de día sale azul"
-            else -> "AUTOMÁTICO\n" + (seen ?: "equilibra para la luz que mide el teléfono") } }
-        lab.setOnClickListener {
-            r = r.copy(lab = Recipe.LABS[(Recipe.LABS.indexOf(r.lab) + 1) % 3]); loads.forEach { it(r) }; onChange(r); onRelease(r)
+        val lab = FrameLayout(this); val labText = text("", 12f, DIM).apply { setPadding(12.dp, 6.dp, 12.dp, 0) }
+        loads += { x ->
+            lab.removeAllViews()
+            lab.addView(segments(listOf("Automático", "Día", "Noche"), Recipe.LABS.indexOf(x.lab)) { i ->
+                r = r.copy(lab = Recipe.LABS[i]); loads.forEach { it(r) }; onChange(r); onRelease(r)
+            })
+            labText.text = when (x.lab) {
+                "dia" -> "Equilibra para sol: con bombillos sale naranja."
+                "noche" -> "Equilibra para bombillos: de día sale azul."
+                else -> seen?.let { "Midió $it." } ?: "Equilibra para la luz que mide el teléfono." }
         }
-        box.addView(lab, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 6.dp })
-        row("EXPOSICIÓN", -2f, 2f, { it.ev }, { x, v -> x.copy(ev = v) }, "%+.1f")
-        row("COLOR  azul ⟷ rojo", -1f, 1f, { it.color }, { x, v -> x.copy(color = v) }, "%+.2f")
-        row("HALO", 0f, 2f, { it.halo }, { x, v -> x.copy(halo = v) }, "%.2f")
-        row("TAMAÑO DEL HALO", 0.5f, 2f, { it.haloSize }, { x, v -> x.copy(haloSize = v) }, "×%.2f")
-        row("GRANO  fino ⟷ grueso", 0f, 2f, { it.grain }, { x, v -> x.copy(grain = v) }, "%.2f")
+        box.addView(text("Laboratorio", 14f).apply { setPadding(12.dp, 10.dp, 12.dp, 6.dp) })
+        box.addView(lab, LinearLayout.LayoutParams(-1, -2).apply { setMargins(12.dp, 0, 12.dp, 0) }); box.addView(labText)
+        row("Exposición", -2f, 2f, { it.ev }, { x, v -> x.copy(ev = v) }, "%+.1f")
+        row("Color: azul a rojo", -1f, 1f, { it.color }, { x, v -> x.copy(color = v) }, "%+.2f")
+        row("Halo", 0f, 2f, { it.halo }, { x, v -> x.copy(halo = v) }, "%.2f")
+        row("Tamaño del halo", 0.5f, 2f, { it.haloSize }, { x, v -> x.copy(haloSize = v) }, "×%.2f")
+        row("Grano", 0f, 2f, { it.grain }, { x, v -> x.copy(grain = v) }, "%.2f")
         loads.forEach { it(r) }
-        box.addView(label("RESTABLECER · como la película real", 12f, DIM).apply {
+        box.addView(text("Restablecer", 14f, DIM).apply { gravity = Gravity.CENTER; setPadding(12.dp, 16.dp, 12.dp, 16.dp) }.apply {
             setOnClickListener { r = Recipe(r.film); loads.forEach { it(r) }; onChange(r); onRelease(r) }
         })
         return box
@@ -288,28 +297,62 @@ class MainActivity : Activity() {
 
     private fun myPresets() = JSONArray(prefs.getString("presets", "[]"))
 
-    /** Factory presets, then the user's own; the last item saves the current settings as a new one. */
-    private fun pickPreset(done: () -> Unit) {
+    private fun savePreset(done: () -> Unit) {
+        val input = EditText(this).apply { hint = "Nombre"; setSingleLine() }
+        val box = FrameLayout(this).apply { setPadding(20.dp, 8.dp, 20.dp, 0); addView(input) }
+        AlertDialog.Builder(this).setTitle("Guardar preset").setView(box).setPositiveButton("Guardar") { _, _ ->
+            val n = input.text.toString().ifBlank { filmName() }
+            prefs.edit().putString("presets", myPresets().put(recipe.toJson().put("nombre", n)).toString()).apply(); done()
+        }.setNegativeButton("Cancelar", null).show()
+    }
+
+    private fun deletePreset(i: Int, done: () -> Unit) {
         val mine = myPresets()
-        val names = FACTORY.map { it.first } + (0 until mine.length()).map { "★ " + mine.getJSONObject(it).getString("nombre") } +
-            "＋ Guardar los ajustes actuales…"
-        AlertDialog.Builder(this).setTitle("Presets").setItems(names.toTypedArray()) { _, i ->
-            when {
-                i < FACTORY.size -> { recipe = FACTORY[i].second; done() }
-                i < FACTORY.size + mine.length() -> { recipe = Recipe.fromJson(mine.getJSONObject(i - FACTORY.size)); done() }
-                else -> {
-                    val input = EditText(this).apply { hint = "Nombre del preset" }
-                    AlertDialog.Builder(this).setTitle("Guardar como rollo").setView(input)
-                        .setPositiveButton("Guardar") { _, _ ->
-                            val n = input.text.toString().ifBlank { filmName() }
-                            prefs.edit().putString("presets", mine.put(recipe.toJson().put("nombre", n)).toString()).apply()
-                        }.setNegativeButton("Cancelar", null).show()
-                }
-            }
-        }.show()
+        AlertDialog.Builder(this).setMessage("¿Borrar el preset \"${mine.getJSONObject(i).getString("nombre")}\"?").setPositiveButton("Borrar") { _, _ ->
+            mine.remove(i); prefs.edit().putString("presets", mine.toString()).apply(); done()
+        }.setNegativeButton("Cancelar", null).show()
+    }
+
+    /** What a recipe changes from the plain film, in words. */
+    private fun changes(r: Recipe): String {
+        val d = Recipe(r.film); val out = ArrayList<String>()
+        if (r.ev != d.ev) out += "exposición %+.1f".format(r.ev)
+        if (r.color != d.color) out += if (r.color > 0) "más cálido" else "más frío"
+        if (r.halo != d.halo || r.haloSize != d.haloSize) out += if (r.halo * r.haloSize > d.halo * d.haloSize) "más halo" else "menos halo"
+        if (r.grain != d.grain) out += if (r.grain > d.grain) "más grano" else "menos grano"
+        if (r.lab != d.lab) out += "laboratorio " + if (r.lab == "dia") "de día" else "de noche"
+        return if (out.isEmpty()) "sin cambios" else out.joinToString(", ")
+    }
+
+    private fun example(film: String, night: Boolean) =
+        runCatching { assets.open("ejemplos/${film}_${if (night) "noche" else "dia"}.jpg").use { BitmapFactory.decodeStream(it) } }.getOrNull()
+
+    /** Reading text: the monospace face stays for the camera's own engravings. */
+    private fun text(t: String, size: Float, color: Int = CREAM) = TextView(this).apply { text = t; textSize = size; setTextColor(color) }
+
+    /** One choice out of a few, all in view. */
+    private fun segments(names: List<String>, sel: Int, pick: (Int) -> Unit) = LinearLayout(this).apply {
+        background = plate(10, Color.BLACK); setPadding(3.dp, 3.dp, 3.dp, 3.dp)
+        names.forEachIndexed { i, n ->
+            addView(text(n, 14f, if (i == sel) BODY else CREAM).apply {
+                gravity = Gravity.CENTER; setPadding(4.dp, 11.dp, 4.dp, 11.dp); isSelected = i == sel
+                if (i == sel) background = plate(8, CREAM)
+                setOnClickListener { if (i != sel) pick(i) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
     }
 
     // ---------------------------------------------------------------- Cámara
+
+    /** The app itself is on a Z Flip's cover display (closed phone). */
+    @Suppress("DEPRECATION") private fun isCover() = windowManager.defaultDisplay.displayId != 0 &&
+        resources.displayMetrics.run { heightPixels < widthPixels * 1.5f }
+    private var wasCover = false
+
+    /** Closing or opening the phone may move the running app to the other display without restarting it. */
+    override fun onConfigurationChanged(c: android.content.res.Configuration) {
+        super.onConfigurationChanged(c); if (onCamera && isCover() != wasCover) showCamera()
+    }
 
     private fun showCamera() {
         val c = cap ?: try { Capture(this).also { cap = it } } catch (e: Exception) {   // no back camera with RAW
@@ -345,7 +388,7 @@ class MainActivity : Activity() {
             setPadding(3.dp, 3.dp, 3.dp, 3.dp)
             background = GradientDrawable().apply { setColor(Color.BLACK); setStroke(2.dp, CREAM); cornerRadius = 10.dp.toFloat() }
         }
-        val view = FilmPreview(this, c.previewSize) { s -> Thread { report { c.open(s); null } }.start() }
+        val view = FilmPreview(this, c.previewSize) { s -> camWork.execute { report { c.close(); c.open(s); null } } }
         view.recipe = recipe
         c.onLight = { view.luz = it }
         finder.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -391,8 +434,7 @@ class MainActivity : Activity() {
         col.addView(bottom)
 
         // Closed (Z Flip): the app itself runs on the small cover display and the back camera looks at whoever holds it.
-        @Suppress("DEPRECATION") val selfie = windowManager.defaultDisplay.displayId != 0 &&
-            resources.displayMetrics.run { heightPixels < widthPixels * 1.5f }
+        val selfie = isCover(); wasCover = selfie
         // Cover display (Z Flip): whoever poses sees the viewfinder, the countdown and then the developed photo.
         var coverText: TextView? = null; var coverPhoto: ImageView? = null
         fun coverView(ctx: Context) = FrameLayout(ctx).apply {
@@ -463,7 +505,7 @@ class MainActivity : Activity() {
             }
         }
         if (selfie) {   // viewfinder as tall as it fits, mirrored; controls at its sides; a tap on the picture shoots
-            onFold = null; view.mirror = true
+            onFold = null; onAngle = { a -> view.mirror = a > 20 }   // closed, the camera already delivers a mirrored picture
             listOf(top, finderArea, bottom).forEach { col.removeView(it) }; top.removeAllViews(); bottom.removeAllViews()
             col.orientation = LinearLayout.HORIZONTAL; finderArea.setPadding(0, 4.dp, 0, 4.dp)
             fun side(vararg v: View) = LinearLayout(this).apply {
@@ -483,47 +525,86 @@ class MainActivity : Activity() {
         } else if (fold > 0) root.post { onFold?.invoke(fold) }
 
         // Rollos: a sheet over the lower part of the camera; the viewfinder above it follows the controls live
-        val sheet = ScrollView(this).apply { background = plate(16, Color.argb(240, 28, 24, 20)); visibility = View.GONE }
-        root.addView(sheet, FrameLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.58).toInt(), Gravity.BOTTOM))
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE; setPadding(12.dp, 10.dp, 12.dp, 0)
+            background = GradientDrawable().apply { setColor(BODY); setStroke(1.dp, PLATE); val r = 18.dp.toFloat(); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+        }
+        root.addView(sheet, FrameLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.6).toInt(), Gravity.BOTTOM))
+        var tab = 0; var night = false
         hideSheet = { sheet.visibility = View.GONE }
+        fun load(r: Recipe) { recipe = r; showChip(); view.recipe = r }
         fun fillSheet() {
-            val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(12.dp, 4.dp, 12.dp, 24.dp) }
+            sheet.removeAllViews()
             val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            head.addView(label("ROLLOS", 14f).apply { gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
-            head.addView(label("PRESETS", 12f).apply {
-                background = plate(); setOnClickListener { pickPreset { showChip(); view.recipe = recipe; fillSheet() } }
-            })
-            head.addView(label("✕", 18f).apply { setOnClickListener { if (fold > 0) onFold?.invoke(fold) else sheet.visibility = View.GONE } })
-            list.addView(head)
-            for ((id, j) in films.sortedByDescending { it.first == recipe.film }) {   // loaded roll first
-                val (boxColor, day, night) = BOX[id] ?: Triple(DIM, 2, 2)
-                val active = id == recipe.film
-                val card = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL; setPadding(14.dp, 10.dp, 14.dp, 10.dp)
-                    background = GradientDrawable().apply {
-                        setColor(PLATE); cornerRadius = 10.dp.toFloat(); if (active) setStroke(2.dp, CREAM)
+            head.addView(segments(listOf("Rollos", "Presets", "Ajustes"), tab) { tab = it; fillSheet() }, LinearLayout.LayoutParams(0, -2, 1f))
+            head.addView(text("✕", 20f).apply {
+                gravity = Gravity.CENTER; contentDescription = "Cerrar"
+                setOnClickListener { if (fold > 0) onFold?.invoke(fold) else sheet.visibility = View.GONE }
+            }, LinearLayout.LayoutParams(48.dp, 48.dp))
+            sheet.addView(head)
+            val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, 10.dp, 0, 28.dp) }
+            fun edge(on: Boolean) = plate(12).apply { if (on) setStroke(2.dp, AMBER) }
+            when (tab) {
+                0 -> {
+                    val cards = ArrayList<Pair<String, View>>()
+                    val pics = ArrayList<Pair<String, ImageView>>()
+                    val which = FrameLayout(this)
+                    fun showWhich() {
+                        which.removeAllViews()
+                        which.addView(segments(listOf("Ejemplo de día", "Ejemplo de noche"), if (night) 1 else 0) { night = it == 1; showWhich() })
+                        pics.forEach { (id, iv) -> iv.setImageBitmap(example(id, night)) }
                     }
+                    list.addView(which)
+                    for (two in films.chunked(2)) {
+                        val line = LinearLayout(this)
+                        two.forEachIndexed { k, (id, j) ->
+                            val (boxColor, day, dark) = BOX[id] ?: Triple(DIM, 2, 2)
+                            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(6.dp, 6.dp, 6.dp, 10.dp); background = edge(id == recipe.film) }
+                            val pic = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = plate(8); clipToOutline = true }
+                            pics += id to pic; card.addView(pic, LinearLayout.LayoutParams(-1, 132.dp))
+                            val name = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(4.dp, 8.dp, 4.dp, 2.dp) }
+                            name.addView(View(this).apply { background = plate(3, boxColor) }, LinearLayout.LayoutParams(10.dp, 16.dp).apply { marginEnd = 8.dp })
+                            name.addView(text(j.optString("nombre", id), 15f).apply { typeface = Typeface.DEFAULT_BOLD })
+                            card.addView(name)
+                            card.addView(text(j.optString("descripcion"), 12f, DIM).apply { setPadding(4.dp, 0, 4.dp, 6.dp) }, LinearLayout.LayoutParams(-1, 0, 1f))
+                            fun stars(n: Int) = "★".repeat(n) + "☆".repeat(3 - n)
+                            card.addView(text("Día ${stars(day)}   Noche ${stars(dark)}", 11f, DIM).apply { setPadding(4.dp, 0, 4.dp, 0) })
+                            card.setOnClickListener { load(recipe.copy(film = id)); cards.forEach { (c, v) -> v.background = edge(c == id) } }
+                            cards += id to card
+                            line.addView(card, LinearLayout.LayoutParams(0, -1, 1f).apply { topMargin = 10.dp; if (k == 1) marginStart = 10.dp })
+                        }
+                        if (two.size == 1) line.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = 10.dp })
+                        list.addView(line)
+                    }
+                    showWhich()
                 }
-                val title = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-                title.addView(View(this).apply { background = plate(3, boxColor) }, LinearLayout.LayoutParams(8.dp, 28.dp))
-                title.addView(label(j.optString("nombre", id), 15f).apply { gravity = Gravity.START; typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) },
-                    LinearLayout.LayoutParams(0, -2, 1f))
-                title.addView(label("DÍA ${"★".repeat(day)}${"☆".repeat(3 - day)}\nNOCHE ${"★".repeat(night)}${"☆".repeat(3 - night)}", 10f, DIM))
-                card.addView(title)
-                card.addView(label(j.optString("descripcion"), 12f, DIM).apply { gravity = Gravity.START; setPadding(16.dp, 0, 4.dp, 4.dp) })
-                val ejemplos = LinearLayout(this)   // the same day and night street scene developed with this film
-                for (s in listOf("dia", "noche")) runCatching { assets.open("ejemplos/${id}_$s.jpg").use { BitmapFactory.decodeStream(it) } }.getOrNull()?.let {
-                    ejemplos.addView(ImageView(this).apply { setImageBitmap(it); scaleType = ImageView.ScaleType.CENTER_CROP },
-                        LinearLayout.LayoutParams(0, 120.dp, 1f).apply { setMargins(2.dp, 4.dp, 2.dp, 4.dp) })
+                1 -> {
+                    fun item(title: String, r: Recipe, delete: (() -> Unit)?) {
+                        val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 8.dp, 8.dp, 8.dp); background = edge(r == recipe) }
+                        line.addView(ImageView(this).apply {
+                            setImageBitmap(example(r.film, (BOX[r.film]?.third ?: 0) > (BOX[r.film]?.second ?: 0))); scaleType = ImageView.ScaleType.CENTER_CROP; background = plate(8); clipToOutline = true
+                        }, LinearLayout.LayoutParams(52.dp, 52.dp).apply { marginEnd = 12.dp })
+                        val words = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                        words.addView(text(title, 15f).apply { typeface = Typeface.DEFAULT_BOLD })
+                        words.addView(text("${filmName(r.film)} · ${changes(r)}", 12f, DIM))
+                        line.addView(words, LinearLayout.LayoutParams(0, -2, 1f))
+                        if (delete != null) line.addView(text("✕", 16f, DIM).apply { gravity = Gravity.CENTER; contentDescription = "Borrar $title"; setOnClickListener { delete() } }, LinearLayout.LayoutParams(44.dp, 44.dp))
+                        line.setOnClickListener { load(r); fillSheet() }
+                        list.addView(line, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = 8.dp })
+                    }
+                    fun section(t: String) = list.addView(text(t, 12f, DIM).apply { setPadding(4.dp, 4.dp, 4.dp, 8.dp) })
+                    val mine = myPresets()
+                    if (mine.length() > 0) section("Míos")
+                    for (i in 0 until mine.length()) mine.getJSONObject(i).let { item(it.getString("nombre"), Recipe.fromJson(it)) { deletePreset(i, ::fillSheet) } }
+                    section("De fábrica")
+                    FACTORY.forEach { (n, r) -> item(n.substringAfter(" · "), r, null) }
                 }
-                card.addView(ejemplos)
-                if (active) card.addView(controls(recipe, null, { r -> recipe = r; view.recipe = r }, {}))
-                else card.setOnClickListener { recipe = recipe.copy(film = id); showChip(); view.recipe = recipe; fillSheet() }
-                list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 8.dp })
+                else -> list.addView(controls(recipe, null, { r -> recipe = r; view.recipe = r }, {}))
             }
-            list.addView(label("Visor aproximado: la película se ve en vivo con la exposición y el color (±⅓ de paso). " +
-                "El halo y el grano solo aparecen en la foto revelada.", 11f, DIM))
-            sheet.removeAllViews(); sheet.addView(list)
+            sheet.addView(ScrollView(this).apply { isVerticalScrollBarEnabled = false; addView(list) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            if (tab > 0) sheet.addView(text(if (tab == 1) "Guardar los ajustes actuales" else "Guardar como preset", 15f, BODY).apply {
+                gravity = Gravity.CENTER; background = plate(12, CREAM); setPadding(8.dp, 13.dp, 8.dp, 13.dp); setOnClickListener { savePreset { tab = 1; fillSheet() } }
+            }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, 8.dp, 0, 14.dp) })
         }
         rollChip.setOnClickListener { if (selfie) {   // no room for the sheet: next film
             recipe = recipe.copy(film = films[(films.indexOfFirst { it.first == recipe.film } + 1) % films.size].first)
@@ -533,9 +614,9 @@ class MainActivity : Activity() {
         screen(root)
 
         view.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {}
+            override fun surfaceCreated(holder: SurfaceHolder) { view.camera?.let { s -> camWork.execute { report { c.close(); c.open(s); null } } } }   // back again
             override fun surfaceChanged(holder: SurfaceHolder, f: Int, width: Int, height: Int) {}
-            override fun surfaceDestroyed(holder: SurfaceHolder) { c.close() }
+            override fun surfaceDestroyed(holder: SurfaceHolder) { camWork.execute { c.close() } }
         })
         var wound = true; var last: String? = null   // the shot on the frame now behind the lens
         windOn = {
@@ -905,7 +986,7 @@ class MainActivity : Activity() {
         if (msg != null) { Log.i(TAG, msg); runOnUiThread { status.text = msg; status.visibility = View.VISIBLE } }
     }
 
-    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); if (palmOf.isInitialized()) palmOf.value.release(); cap?.release(); worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); if (palmOf.isInitialized()) palmOf.value.release(); cap?.let { c -> camWork.execute { c.release() } }; camWork.shutdown(); worker.shutdown(); super.onDestroy() }
 
     private fun runAdb() {
         val tv = TextView(this).apply { textSize = 12f; setPadding(32, 120, 32, 32); text = "Revelando…" }
