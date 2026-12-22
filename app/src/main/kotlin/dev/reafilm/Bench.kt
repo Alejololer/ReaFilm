@@ -54,7 +54,8 @@ class Bench(private val ctx: Context) {
     fun run(name: String, runs: Int, recipe: Recipe = Recipe(), rotation: Int = 0, publish: Boolean = false,
             crystal: Boolean = false): String {
         initEgl()
-        try { return develop(name, runs, recipe, rotation, publish, crystal) } finally { releaseEgl() }
+        gpu.lock()
+        try { return develop(name, runs, recipe, rotation, publish, crystal) } finally { releaseEgl(); gpu.unlock() }
     }
 
     private fun develop(name: String, runs: Int, recipe: Recipe, rotation: Int, publish: Boolean, crystal: Boolean): String {
@@ -382,6 +383,9 @@ class Bench(private val ctx: Context) {
 
     companion object {
         /** A new JPEG in the phone's gallery (Pictures/ReaFilm). */
+        /** One development at a time; fair, so AJUSTAR gets its turn between queued shots. */
+        private val gpu = java.util.concurrent.locks.ReentrantLock(true)
+
         fun publish(ctx: Context, name: String, suffix: String, write: (OutputStream) -> Unit): Uri {
             val cr = ctx.contentResolver
             val uri = cr.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {

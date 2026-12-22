@@ -8,10 +8,11 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 **Falta antes de publicar:**
 1. Lámpara dentro del cuadro: la medición **funciona pero se queda corta**. En 193430 dio `"luces_medidas": true` con valor 1: la señal del tercer disparo quedó bajo el umbral de ruido (12 niveles) y el valor real está entre 1 y 12×. Idea: con píxeles recortados y suma 0, devolver un valor intermedio en vez de 1 (`lights()` y `dng2bayer.py`; cambio de imagen, con su fila).
-2. Repetir un **selfie con el teléfono cerrado de verdad**: ya no debe salir azul, ni de cabeza con el teléfono de lado (el RAW llega en espejo y ahora se endereza; solo se probó con un RAW espejado a propósito) y el visor debe verse como un espejo, no al revés. También pasar la foto con la bisagra.
-3. **Pantalla externa a medio doblar** (botón FUERA): arreglada y probada con el estado simulado; falta confirmarla en la mano. Había dos fallos: la app se recreaba en bucle y la cámara no se reabría al volver a la app.
-   - Palma = cuenta de 3 s: **confirmada por el usuario**. La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK. El APK pasó de 3,6 a 31 MB.
-   - Rollos, Presets y Ajustes rediseñados: una hoja con tres pestañas, tarjetas con foto de ejemplo y texto legible. Falta la opinión del usuario.
+2. ~~Selfie con el teléfono cerrado~~ **confirmado con fotos reales (21-12):** color correcto y derecho, también de lado. ~~FUERA a medio doblar~~: usada por el usuario sin fallos en el registro.
+3. **Falta probar con una mano:** palma de lado (`Palm.kt`). El usuario vio que no la reconocía; ahora prueba la imagen girada y mide los dedos en 3D, no solo el gesto del modelo. Si aún falla, `adb logcat -s ReaFilm` dice si vio "sin mano", "mano, no abierta" o "palma abierta, giro N".
+   - **Cola (`Cola.kt`):** disparar solo captura (~0,4 s); guardar y revelar van detrás, en orden, y lo pendiente (`"pendiente"` en el `.recipe.json`) se retoma al abrir. Una foto cuya captura aún no llegó al disco se pierde si se fuerza el cierre.
+   - La foto ya no aparece sola al disparar: miniatura con contador y galería por días; visor con deslizar, Antes, Ajustar, Compartir y Borrar.
+   - La telemetría de MediaPipe está excluida (`sinTelemetria/`); si se actualiza la biblioteca, revisar otra vez permisos y servicios del APK.
 4. Publicar: Release en GitHub con el APK y subir la rama `caso-reafilm` de la web (textos e imágenes ya al día, sin subir). Ya autorizado, después de lo anterior. Sin crédito al artista del reel; el de spektrafilm sí va.
 
 ## Qué es

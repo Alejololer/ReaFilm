@@ -3,9 +3,10 @@
 App Android que revela fotos RAW como si fueran película: halo, grano de nubes de tinte, curvas de cada capa y copia en papel, simulados en la GPU del teléfono (unos 60 ms de GPU por foto de 12 MP). Es un prototipo personal.
 
 - **8 rollos**, 5 controles y presets propios. Laboratorio Automático / Día / Noche.
+- **Disparo seguido:** unas 2,5 fotos por segundo en un Z Flip 7; una cola las revela de una en una y sigue donde quedó si se cierra la app.
 - **Ajustar después:** las últimas 5 fotos se vuelven a revelar desde el RAW.
 - **Cristal por cristal (beta):** simula cada cristal de plata; más de un minuto por foto.
-- **Galaxy Z Flip:** visor, cuenta atrás y foto revelada en la pantalla externa; modo mesa y visor de cintura a medio doblar; selfie con el teléfono cerrado. Con la pantalla externa en uso, mostrar la palma inicia una cuenta de 3 segundos.
+- **Galaxy Z Flip:** visor y cuenta atrás en la pantalla externa; modo mesa y visor de cintura a medio doblar; selfie con el teléfono cerrado. Con la pantalla externa en uso, mostrar la palma inicia una cuenta de 3 segundos.
 - **Doble exposición**, temporizador, disparo con el volumen y copia de los RAW a Descargas.
 - **Revelar en la PC:** por Wi-Fi o cable, de una en una o por lotes, sin pasar por internet.
 
