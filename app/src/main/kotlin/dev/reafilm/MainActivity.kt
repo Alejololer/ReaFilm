@@ -387,6 +387,9 @@ class MainActivity : Activity() {
         bottom.addView(leverBox, LinearLayout.LayoutParams(56.dp, 56.dp))
         col.addView(bottom)
 
+        // Closed (Z Flip): the app itself runs on the small cover display and the back camera looks at whoever holds it.
+        @Suppress("DEPRECATION") val selfie = windowManager.defaultDisplay.displayId != 0 &&
+            resources.displayMetrics.run { heightPixels < widthPixels * 1.5f }
         // Cover display (Z Flip): whoever poses sees the viewfinder, the countdown and then the developed photo.
         var coverText: TextView? = null; var coverPhoto: ImageView? = null
         fun coverView(ctx: Context) = FrameLayout(ctx).apply {
@@ -413,9 +416,9 @@ class MainActivity : Activity() {
             }
         }
         coverState = {
-            outside.visibility = if (coverOk || cover.active) View.VISIBLE else View.INVISIBLE
+            outside.visibility = if (selfie) View.GONE else if (coverOk || cover.active) View.VISIBLE else View.INVISIBLE
             outside.setTextColor(if (cover.active) CREAM else DIM); outside.text = if (cover.active) "FUERA\nSÍ" else "FUERA\nNO"
-            if (!cover.active) { coverText = null; coverPhoto = null }
+            if (!cover.active && !selfie) { coverText = null; coverPhoto = null }
         }
         outside.setOnClickListener { if (cover.active) cover.end() else cover.start(::coverView) }
         coverState?.invoke()
@@ -453,7 +456,25 @@ class MainActivity : Activity() {
                 }
             }
         }
-        if (fold > 0) root.post { onFold?.invoke(fold) }
+        if (selfie) {   // viewfinder as tall as it fits, mirrored; controls at its sides; a tap on the picture shoots
+            onFold = null; view.mirror = true
+            listOf(top, finderArea, bottom).forEach { col.removeView(it) }; top.removeAllViews(); bottom.removeAllViews()
+            col.orientation = LinearLayout.HORIZONTAL; finderArea.setPadding(0, 4.dp, 0, 4.dp)
+            fun side(vararg v: View) = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; v.forEach { addView(it) }
+                col.addView(this, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+            rollChip.textSize = 9f; rollChip.letterSpacing = 0f; rollChip.setPadding(1.dp, 14.dp, 1.dp, 14.dp); rollChip.gravity = Gravity.CENTER
+            thumb.layoutParams = LinearLayout.LayoutParams(44.dp, 44.dp).apply { topMargin = 16.dp }
+            shutter.layoutParams = LinearLayout.LayoutParams(52.dp, 52.dp)
+            for (v in listOf(rollChip, timer)) v.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(4.dp, 0, 4.dp, 8.dp) }
+            side(rollChip, timer)
+            col.addView(finderArea, LinearLayout.LayoutParams(-2, -1))
+            side(shutter, thumb)
+            coverPhoto = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK); visibility = View.GONE }
+            finder.addView(coverPhoto, FrameLayout.LayoutParams(-1, -1))
+            finder.setOnClickListener { shoot?.invoke() }
+        } else if (fold > 0) root.post { onFold?.invoke(fold) }
 
         // Rollos: a sheet over the lower part of the camera; the viewfinder above it follows the controls live
         val sheet = ScrollView(this).apply { background = plate(16, Color.argb(240, 28, 24, 20)); visibility = View.GONE }
@@ -498,7 +519,11 @@ class MainActivity : Activity() {
                 "El halo y el grano solo aparecen en la foto revelada.", 11f, DIM))
             sheet.removeAllViews(); sheet.addView(list)
         }
-        rollChip.setOnClickListener { if (sheet.visibility == View.VISIBLE) sheet.visibility = View.GONE else { fillSheet(); sheet.visibility = View.VISIBLE } }
+        rollChip.setOnClickListener { if (selfie) {   // no room for the sheet: next film
+            recipe = recipe.copy(film = films[(films.indexOfFirst { it.first == recipe.film } + 1) % films.size].first)
+            showChip(); rollChip.text = filmName(); view.recipe = recipe
+        } else if (sheet.visibility == View.VISIBLE) sheet.visibility = View.GONE else { fillSheet(); sheet.visibility = View.VISIBLE } }
+        if (selfie) rollChip.text = filmName()
         screen(root)
 
         view.holder.addCallback(object : SurfaceHolder.Callback {
@@ -681,8 +706,11 @@ class MainActivity : Activity() {
     /** Every shot that still has its RAW, developed on the PC with the loaded roll, one after another. */
     private fun batch() {
         if (pc.host == null) return howToPair()
-        val names = dir.listFiles { f -> f.name.matches(Regex("foto_\\d{8}_\\d{6}\\.dng")) }!!.map { it.name.removeSuffix(".dng") }.sortedDescending()
+        // the PC gets DNGs, one exposure each: double exposures stay on the phone
+        val (doubles, names) = dir.listFiles { f -> f.name.matches(Regex("foto_\\d{8}_\\d{6}\\.dng")) }!!.map { it.name.removeSuffix(".dng") }.sortedDescending()
+            .partition { n -> File(dir, "$n.recipe.json").let { it.exists() && JSONObject(it.readText()).has("sobre") } }
         if (names.isEmpty()) return toast("No hay fotos RAW en el teléfono.")
+        if (doubles.isNotEmpty()) toast("Las dobles exposiciones (${doubles.size}) solo se revelan en el teléfono.")
         val picked = BooleanArray(names.size) { true }
         val labels = names.map { it.substring(11, 13) + "/" + it.substring(9, 11) + "  " + it.substring(14, 16) + ":" + it.substring(16, 18) }.toTypedArray()
         val r = recipe

@@ -27,6 +27,7 @@ spektrafilm es el modelo espectral completo del que salen nuestros datos de pel�
 Qué dicen estos números:
 - **Brillo:** imprimimos el gris medio ~6 L\* más claro que spektrafilm. Es la elección de exposición de la copia, no la película; se corrige con un número.
 - **Balance de gris:** spektrafilm equilibra todas las películas para luz de día. Nosotros equilibramos Tungsteno 800 para bombillo, a propósito (así se ve CineStill real: neutra de noche, azul de día). Eso explica la mayor parte del ΔE de Tungsteno.
+- **Actualización (21-12, acopladores entre capas):** la saturación contra spektrafilm pasó de 0,70 a 1,02 (Retrato 400, día), de 0,61 a 0,87 (Tungsteno 800, bombillo) y de 0,72 a 1,08 (Tungsteno 800, día). La tabla de arriba y los dos puntos que siguen son de antes de ese arreglo.
 - **Lo que queda después de igualar brillo y gris** (ΔE 5–7; 9 en Tungsteno) es color de verdad. Lo más claro: **de día salimos ~25–30 % menos saturados que spektrafilm**; con bombillo, igual. Los parches que más se alejan son verde (14), magenta (17) y cian (18).
 - **¿Cuál tiene razón?** Esto no lo dice. Retrato 400 real es una película poco saturada, y nuestra saturación cae dentro del rango de los escaneos reales (tabla 2). Es una pista para revisar la matriz de capas con luz de día, no un error confirmado.
 
@@ -42,7 +43,7 @@ Medido en las fotos completas, reducidas a 1200 px. **Croma:** saturación media
 | Tungsteno 800 | 4 fotos tuyas de noche | 6,8–10,4 | **−6,5–−3,5** | −6,9–4,0 | 5,7–6,2 | 0 | Croma, b\* y negro sí. **Grises de noche más verdes que cualquier referencia** |
 
 Medidas de antes que siguen valiendo (ver [CAMBIOS.md](CAMBIOS.md)):
-- **Halo de CineStill:** rojo menos verde alrededor de las farolas, +36 a +79 niveles en las referencias reales. Nuestro halo se calibró contra eso (×7, rodilla 2×).
+- **Halo de CineStill:** rojo menos verde alrededor de las farolas, +36 a +79 niveles en las referencias reales. Nuestro halo se calibró al principio contra eso (×7, rodilla 2×); desde el 21-12 usa el valor físico y la energía de las luces recortadas (sección 2b).
 - **Grano:** sale de la granularidad RMS de las hojas técnicas de Kodak. Es la parte más medible y la que menos depende del escaneo.
 
 ## 2b. El único par público RAW + película de la misma escena (21-12)
@@ -53,7 +54,8 @@ Medidas de antes que siguen valiendo (ver [CAMBIOS.md](CAMBIOS.md)):
 - Para Portra, Gold, Phoenix, Purple, Redscale y B/N no hay pares públicos.
 
 **Resultado con el par (Tungsteno 800 contra CineStill 800T real, mismo brillo):**
-- **Halo: falla clara.** Con sol, nuestro revelado pone bandas naranjas gruesas alrededor de todo borde iluminado (mesa, sillas), con una línea oscura entre el objeto y el resplandor. La película real **no muestra halo visible** en esos mismos bordes. Medido como rojo menos verde junto a los bordes brillantes, contra el mismo revelado con halo 0: **+16,5 niveles** nuestro.
+- **Actualización (21-12): arreglado.** Sin ×7 ni umbral y con la energía real de las luces recortadas, el halo en los bordes con sol de este par bajó de +16,5 a **+3,7 niveles** (+0,3 lejos), y las farolas siguen en +26 a +41. Lo que sigue, hasta el final de la sección, describe el motor anterior.
+- **Halo: falla clara (motor anterior).** Con sol, nuestro revelado pone bandas naranjas gruesas alrededor de todo borde iluminado (mesa, sillas), con una línea oscura entre el objeto y el resplandor. La película real **no muestra halo visible** en esos mismos bordes. Medido como rojo menos verde junto a los bordes brillantes, contra el mismo revelado con halo 0: **+16,5 niveles** nuestro.
 - **Color:** no se puede comparar con este par. El laboratorio equilibró el escaneo (CineStill de día sale azul sin corrección y este escaneo es cálido), y los autores solo igualaron el brillo.
 
 **Intento de arreglo (umbral del halo, la rodilla 2×), sin éxito.** Medido igual de día (par) y de noche (farolas de 202450, 185740, 185817), halo agregado contra halo 0:

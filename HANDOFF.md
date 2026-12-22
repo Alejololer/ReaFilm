@@ -2,6 +2,16 @@
 
 Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio de imagen: [CAMBIOS.md](CAMBIOS.md). Plan completo y fases: [PLAN.md](PLAN.md).
 
+## Estado al 21-12-2026, noche (lo más reciente; manda sobre lo de abajo)
+
+**App 0.3, probada en el Z Flip 7:** halo físico, laboratorio fiel, acopladores entre capas, ejemplos rehechos. Funciones nuevas (`Flip.kt`, `MainActivity.kt`): pantalla externa con visor, cuenta atrás y foto; modo mesa y visor de cintura; pasar la foto con la palanca o la bisagra; doble exposición si no la pasas (solo en el teléfono, no en la PC); temporizador; volumen como disparador; RAW a Descargas; diseño para el teléfono cerrado (visor en espejo, tocar = disparar).
+
+**Falta antes de publicar:**
+1. Una foto con una **lámpara encendida dentro del cuadro**: confirmar `"luces_medidas": true` en su `.json`. Sin eso el halo de noche usa la estimación.
+2. Probar con el teléfono **cerrado de verdad** (solo se simuló con `cmd device_state state 4`): que One UI deje abrir la app en la pantalla externa, y la orientación del visor y de la foto. También pasar la foto con la bisagra.
+3. **Disparar mostrando la palma** (pedido por Alejo): Android no trae una API para eso. Opción: MediaPipe Gesture Recognizer (Apache 2.0; ~19 MB de biblioteca + 8 MB de modelo, corre sin internet). Pendiente de permiso para bajarla.
+4. Publicar: Release en GitHub con el APK y subir la rama `caso-reafilm` de la web (textos e imágenes ya al día, sin subir). Ya autorizado, después de lo anterior. Sin crédito al artista del reel; el de spektrafilm sí va.
+
 ## Qué es
 
 App Android (APK para amigos, iOS por sideload al final) que simula película de verdad a partir del RAW: grano por nubes de tinte, halo, curvas y copia sacadas de datos de Kodak (perfiles de spektrafilm, CC BY-SA 4.0). Presets sencillos y surrealistas, interfaz de cámara antigua. Enlace opcional con la PC (Wi-Fi + QR, o USB con `adb reverse`) para renderizar más rápido, en lote y en modo Extra Pro.

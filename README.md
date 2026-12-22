@@ -5,6 +5,8 @@ App Android que revela fotos RAW como si fueran película: halo, grano de nubes 
 - **8 rollos**, 5 controles y presets propios. Laboratorio Automático / Día / Noche.
 - **Ajustar después:** las últimas 5 fotos se vuelven a revelar desde el RAW.
 - **Cristal por cristal (beta):** simula cada cristal de plata; más de un minuto por foto.
+- **Galaxy Z Flip:** visor, cuenta atrás y foto revelada en la pantalla externa; modo mesa y visor de cintura a medio doblar; selfie con el teléfono cerrado.
+- **Doble exposición**, temporizador, disparo con el volumen y copia de los RAW a Descargas.
 - **Revelar en la PC:** por Wi-Fi o cable, de una en una o por lotes, sin pasar por internet.
 
 ## Instalar

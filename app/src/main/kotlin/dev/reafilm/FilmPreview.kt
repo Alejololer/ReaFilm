@@ -26,6 +26,7 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
     /** A second screen (the cover display) that shows the same picture, whole; [coverTurn] 180 if it hangs upside down. */
     @Volatile var cover: Surface? = null
     @Volatile var coverTurn = false
+    @Volatile var mirror = false   // selfie: phone closed, the app itself on the cover display
     private var coverOf: Surface? = null; private var coverEgl: EGLSurface = EGL14.EGL_NO_SURFACE
     private var vw = 0; private var vh = 0
     private lateinit var st: SurfaceTexture
@@ -77,7 +78,7 @@ class FilmPreview(ctx: Context, private val size: Size, private val onSurface: (
         val a = glGetAttribLocation(prog, "aPos")
         glEnableVertexAttribArray(a)
         glVertexAttribPointer(a, 2, GL_FLOAT, false, 0, quad)
-        glViewport(0, 0, vw, vh); glUniform2f(loc("uFlip"), 1f, 1f)
+        glViewport(0, 0, vw, vh); glUniform2f(loc("uFlip"), if (mirror) -1f else 1f, 1f)
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
         drawCover()
     }
