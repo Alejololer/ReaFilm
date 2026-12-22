@@ -490,9 +490,9 @@ class MainActivity : Activity() {
             when (f) {
                 0 -> { col.addView(top, 0); col.addView(bottom) }
                 1 -> {
-                    gap.addView(ScrollView(this).apply { addView(controls(recipe, null, { r -> recipe = r; view.recipe = r }, {})) })
+                    gap.addView(ScrollView(this).apply { isVerticalFadingEdgeEnabled = true; setFadingEdgeLength(40.dp); addView(controls(recipe, null, { r -> recipe = r; view.recipe = r }, {})) })
                     col.addView(top); col.addView(gap, LinearLayout.LayoutParams(-1, 0, 1f))
-                    col.addView(swap, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL }); col.addView(bottom)
+                    col.addView(swap, LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = 8.dp }); col.addView(bottom)
                 }
                 else -> {
                     val big = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setPadding(0, 8.dp, 0, 0); contentDescription = "Última foto"; setOnClickListener { showGallery() } }
