@@ -839,7 +839,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val sobre = saved?.optString("sobre")?.ifEmpty { null }
                 val x = r; val md = if (sobre != null && mode == "pc") "rapido" else mode   // the PC gets DNGs: one exposure each
-                val val cr = md == "cristal"
+                val cr = md == "cristal"
                 status.text = when (md) { "cristal" -> "Guardando cristal por cristal… (beta, tarda)"; "pc" -> "Revelando en la PC…"; else -> "Guardando…" }
                 worker.execute {
                     report {
