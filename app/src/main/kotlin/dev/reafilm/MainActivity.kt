@@ -80,6 +80,9 @@ private object Mix {
     var first: String? = null
 }
 
+/** Behind small controls that go over the picture. */
+private val GLASS = Color.argb(150, 20, 17, 14)
+
 /** One light setting: name, what it does. Same order as [Recipe.LABS]. */
 private val LIGHTS = listOf(
     "Automática" to "Recomendada. El teléfono mide la luz de cada foto y los colores salen naturales.",
@@ -87,11 +90,15 @@ private val LIGHTS = listOf(
     "Siempre de noche" to "Natural con bombillos. De día, todo sale azul.",
 )
 
-/** Keeps its child at 3:4 (portrait view of the 4:3 sensor), as large as fits. */
-private class Aspect34(ctx: Context) : FrameLayout(ctx) {
+/** Camera work, one thing at a time for the whole app: a closed phone may create the activity twice in a row, and the old one
+ *  must not take the camera back from the new one. */
+private val camWork = Executors.newSingleThreadExecutor()   // camera opened and closed in order
+
+/** Keeps its child at 3:4 (portrait view of the 4:3 sensor), as large as fits, or [fill]ing the space and cut by it. */
+private class Aspect34(ctx: Context, private val fill: Boolean) : FrameLayout(ctx) {
     override fun onMeasure(w: Int, h: Int) {
         val aw = MeasureSpec.getSize(w); val ah = MeasureSpec.getSize(h)
-        val cw = minOf(aw, ah * 3 / 4); val ch = cw * 4 / 3
+        val cw = if (fill) maxOf(aw, ah * 3 / 4) else minOf(aw, ah * 3 / 4); val ch = cw * 4 / 3
         super.onMeasure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY))
     }
 }
@@ -134,7 +141,6 @@ class MainActivity : Activity() {
     @Volatile private var batchStop = false
     private val dir by lazy { getExternalFilesDir(null)!! }
     private val worker = Executors.newSingleThreadExecutor()   // one EGL context at a time for re-developing
-    private val camWork = Executors.newSingleThreadExecutor()   // camera opened and closed in order
     private var deviceDeg = 0
     private var onCamera = false
     private var back: (() -> Unit)? = null   // where the back gesture goes; null: to the camera
@@ -462,18 +468,19 @@ class MainActivity : Activity() {
 
     private fun icon(res: Int, color: Int = CREAM) = ImageView(this).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(color) }
 
-    /** A camera control: round button, its name under it. On: amber, with [set]'s short value in place of the icon if there is one. */
-    private inner class Tool(res: Int, name: String, named: Boolean = true) : LinearLayout(this) {
+    /** A camera control: round button, its name under it (not [named]: small, to go over the picture). On: amber, with [set]'s short value in place of the icon if there is one. */
+    private inner class Tool(res: Int, name: String, private val named: Boolean = true) : LinearLayout(this) {
         private val ic = icon(res); private val value = text("", 15f, BODY).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD }
-        private val circle = FrameLayout(context).apply { addView(ic, FrameLayout.LayoutParams(24.dp, 24.dp, Gravity.CENTER)); addView(value, FrameLayout.LayoutParams(-1, -1)) }
+        private val circle = FrameLayout(context).apply { (if (named) 24.dp else 20.dp).let { addView(ic, FrameLayout.LayoutParams(it, it, Gravity.CENTER)) }; addView(value, FrameLayout.LayoutParams(-1, -1)) }
         val words = text(name, 12f).apply { gravity = Gravity.CENTER; setPadding(0, 4.dp, 0, 0); maxLines = 2 }
         init {
-            orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; minimumWidth = 56.dp
-            addView(circle, LayoutParams(48.dp, 48.dp)); if (named) addView(words, LayoutParams(-2, -2))
+            orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; if (named) minimumWidth = 56.dp
+            if (named) { addView(circle, LayoutParams(48.dp, 48.dp)); addView(words, LayoutParams(-2, -2)) }
+            else addView(circle, LayoutParams(36.dp, 36.dp).apply { setMargins(6.dp, 6.dp, 6.dp, 6.dp) })
             set(false, null)
         }
         fun set(on: Boolean, state: String?, short: String = "") {
-            circle.background = plate(24, if (on) AMBER else PLATE); ic.imageTintList = ColorStateList.valueOf(if (on) BODY else CREAM)
+            circle.background = plate(24, if (on) AMBER else if (named) PLATE else GLASS); ic.imageTintList = ColorStateList.valueOf(if (on) BODY else CREAM)
             value.text = short; ic.visibility = if (short.isEmpty()) VISIBLE else GONE
             contentDescription = words.text.toString() + if (state == null) "" else ": $state"
         }
@@ -523,7 +530,8 @@ class MainActivity : Activity() {
 
     /** Opens it in turn with shots and closings. Just after another app (or our last run) let go of it, the first try may fail. */
     private fun openCamera(c: Capture, s: android.view.Surface) = camWork.execute { report {
-        for (k in 2 downTo 0) try { c.close(); c.open(s); break } catch (e: Exception) { if (k == 0 || !s.isValid) throw e; Log.w(TAG, "abrir cámara, otra vez: ${e.message}"); Thread.sleep(500) }
+        if (isDestroyed || isFinishing) return@report null
+        for (k in 2 downTo 0) try { c.close(); c.open(s); break } catch (e: Exception) { if (isDestroyed) return@report null; if (k == 0 || !s.isValid) throw e; Log.w(TAG, "abrir cámara, otra vez: ${e.message}"); Thread.sleep(500) }
         Log.i(TAG, "cámara abierta"); null
     } }
 
@@ -542,22 +550,24 @@ class MainActivity : Activity() {
         // the look in use: opens the presets
         val chip = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(8.dp, 8.dp, 12.dp, 8.dp) }
         val chipPic = picture(null)
-        val chipName = text("", if (selfie) 14f else 17f).apply { typeface = Typeface.DEFAULT_BOLD; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-        val chipSub = text("", if (selfie) 12f else 13f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val chipName = text("", 17f).apply { typeface = Typeface.DEFAULT_BOLD; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        val chipSub = text("", 13f).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END }
         chip.addView(chipPic, LinearLayout.LayoutParams(44.dp, 44.dp).apply { marginEnd = 12.dp })
         chip.addView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(chipName); addView(chipSub) }, LinearLayout.LayoutParams(0, -2, 1f))
-        if (!selfie) chip.addView(text("Cambiar", 14f, AMBER).apply { setPadding(8.dp, 0, 0, 0) })
+        if (selfie) { chip.setPadding(6.dp, 6.dp, 6.dp, 6.dp); chip.removeViewAt(1); chipPic.layoutParams = LinearLayout.LayoutParams(36.dp, 36.dp) }   // over the picture: only the example
+        else chip.addView(text("Cambiar", 14f, AMBER).apply { setPadding(8.dp, 0, 0, 0) })
         fun showChip() {
             val r = recipe; val name = presetName(r); val color = BOX[r.film]?.color ?: DIM
             chipName.text = name ?: "Personalizado"; chipSub.text = if (name == filmName(r.film)) "Preset" else changes(r)
             chipPic.setImageBitmap(example(r.film, BOX[r.film]?.best == "Mejor de noche"))
-            chip.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, null).apply { setColors(intArrayOf(color, PLATE, PLATE), floatArrayOf(0f, 0.25f, 1f)); cornerRadius = 12.dp.toFloat() }
+            if (!selfie) chip.background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, null).apply { setColors(intArrayOf(color, PLATE, PLATE), floatArrayOf(0f, 0.25f, 1f)); cornerRadius = 12.dp.toFloat() }
             chip.contentDescription = "${chipName.text}, ${chipSub.text}. Cambiar el preset"
         }
 
         // viewfinder: the live film preview at 3:4 inside a cream frame, with frame lines
         val finderArea = FrameLayout(this).apply { setPadding(8.dp, 4.dp, 8.dp, 4.dp) }
-        val finder = Aspect34(this).apply {
+        val finder = Aspect34(this, selfie).apply {
+            if (selfie) return@apply
             setPadding(3.dp, 3.dp, 3.dp, 3.dp)
             background = GradientDrawable().apply { setColor(Color.BLACK); setStroke(2.dp, CREAM); cornerRadius = 10.dp.toFloat() }
         }
@@ -567,7 +577,7 @@ class MainActivity : Activity() {
         finder.addView(view, FrameLayout.LayoutParams(-1, -1))
         val ghost = ImageView(this).apply { alpha = 0.4f; scaleType = ImageView.ScaleType.CENTER_CROP }   // Mix: the first photo, over the second
         finder.addView(ghost, FrameLayout.LayoutParams(-1, -1))
-        finder.addView(FrameLines(this), FrameLayout.LayoutParams(-1, -1))
+        if (!selfie) finder.addView(FrameLines(this), FrameLayout.LayoutParams(-1, -1))
         val count = text("", 90f).apply { gravity = Gravity.CENTER; setShadowLayer(12f, 0f, 0f, Color.BLACK) }   // self-timer
         finder.addView(count, FrameLayout.LayoutParams(-1, -1))
         val blink = View(this).apply { setBackgroundColor(Color.BLACK); alpha = 0f }   // the shutter closing for an instant
@@ -585,11 +595,12 @@ class MainActivity : Activity() {
             addView(noteSub.apply { setPadding(0, 0, 12.dp, 0) })
         }
         news.addView(note)
-        finder.addView(news, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(6.dp, 6.dp, 6.dp, 6.dp) })
+        if (selfie) noteTitle.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { marginEnd = 12.dp }   // as small as its words
+        else finder.addView(news, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(6.dp, 6.dp, 6.dp, 6.dp) })
 
         var counting = 0   // seconds left; 0: no countdown
         var brief: Pair<String, String>? = null   // a message that goes away by itself
-        val mix = Tool(R.drawable.ic_mix, "Mezclar\ndos fotos")
+        val mix = Tool(R.drawable.ic_mix, "Mezclar\ndos fotos", !selfie)
         lateinit var showNote: () -> Unit
         val unbrief = Runnable { brief = null; showNote() }
         fun say(title: String, sub: String) { brief = title to sub; showNote(); note.removeCallbacks(unbrief); note.postDelayed(unbrief, 6000) }
@@ -609,7 +620,7 @@ class MainActivity : Activity() {
         mix.setOnClickListener { if (Mix.on) stopMix() else { Mix.on = true; note.removeCallbacks(unbrief); brief = null; showMix() } }
         showNote = {
             fun put(title: String, sub: String, end: String = "", click: () -> Unit = {}) {
-                noteTitle.text = title; noteSub.text = sub; noteSub.visibility = if (sub.isEmpty()) View.GONE else View.VISIBLE
+                noteTitle.text = title; noteSub.text = sub; noteSub.visibility = if (sub.isEmpty() || selfie) View.GONE else View.VISIBLE
                 noteEnd.text = end; noteEnd.visibility = if (end.isEmpty()) View.GONE else View.VISIBLE; noteEnd.setOnClickListener { click() }; note.visibility = View.VISIBLE
             }
             val b = brief; val lab = recipe.lab
@@ -618,8 +629,7 @@ class MainActivity : Activity() {
                 b != null -> put(b.first, b.second)
                 Mix.on && Mix.first == null -> put("Toma la primera foto", "Tomas dos fotos y salen juntas en una sola, una encima de la otra (doble exposición).", "Cancelar", ::stopMix)
                 Mix.on -> put("Ahora la segunda", "Se mezcla con la primera${if (selfie) "" else ", que ves transparente"}. Quedan en una sola foto.", "Cancelar", ::stopMix)
-                lab != "auto" -> put("Luz: ${LIGHTS[Recipe.LABS.indexOf(lab)].first.lowercase()}", LIGHTS[Recipe.LABS.indexOf(lab)].second, "Volver a\nautomática") { recipe = recipe.copy(lab = "auto"); view.recipe = recipe; showNote() }
-                selfie -> put("✋ Muestra la palma", "Toma la foto en 3 segundos.")
+                lab != "auto" -> put("Luz: ${LIGHTS[Recipe.LABS.indexOf(lab)].first.lowercase()}", LIGHTS[Recipe.LABS.indexOf(lab)].second, if (selfie) "Quitar" else "Volver a\nautomática") { recipe = recipe.copy(lab = "auto"); view.recipe = recipe; showNote() }
                 else -> note.visibility = View.GONE
             }
         }
@@ -639,12 +649,13 @@ class MainActivity : Activity() {
         val pic = picture(null, 10)
         val badge = text("", 12f, BODY).apply { gravity = Gravity.CENTER; typeface = Typeface.DEFAULT_BOLD; background = plate(11, AMBER); minWidth = 22.dp; setPadding(5.dp, 0, 5.dp, 0) }
         val thumbBox = FrameLayout(this).apply {   // the last developed photo, and how many are waiting
-            addView(pic, FrameLayout.LayoutParams(-1, -1).apply { setMargins(0, 6.dp, 6.dp, 0) })
+            addView(pic, FrameLayout.LayoutParams(-1, -1).apply { if (selfie) setMargins(6.dp, 6.dp, 6.dp, 6.dp) else setMargins(0, 6.dp, 6.dp, 0) })
             addView(badge, FrameLayout.LayoutParams(-2, 22.dp, Gravity.TOP or Gravity.END))
         }
         val thumb = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setOnClickListener { galleryAt = 0; showGallery() }
-            addView(thumbBox, LinearLayout.LayoutParams(62.dp, 62.dp)); if (!selfie) addView(text("Fotos", 12f).apply { gravity = Gravity.CENTER; setPadding(0, 4.dp, 0, 0) })
+            val side = if (selfie) 48.dp else 62.dp
+            addView(thumbBox, LinearLayout.LayoutParams(side, side)); if (!selfie) addView(text("Fotos", 12f).apply { gravity = Gravity.CENTER; setPadding(0, 4.dp, 0, 0) })
         }
         fun loadThumb(pop: Boolean) = thumbs.execute {
             val b = photos().firstOrNull()?.let { thumbOf(it.uri) }
@@ -736,7 +747,7 @@ class MainActivity : Activity() {
         }
         fun openSheet() {
             sheet = looks({ recipe }, button("Listo") { closeSheet() }.apply { setPadding(16.dp, 0, 16.dp, 0) }, selfie) { r, _ ->
-                recipe = r; view.recipe = r; showChip(); showNote(); if (selfie) closeSheet()
+                recipe = r; view.recipe = r; showChip(); showNote(); if (selfie) { closeSheet(); say("${chipName.text}", "") }
             }
             back = ::closeSheet
             if (selfie) root.addView(sheet!!.apply { setBackgroundColor(BODY) }, FrameLayout.LayoutParams(-1, -1)) else arrange(fold)
@@ -744,25 +755,22 @@ class MainActivity : Activity() {
         chip.setOnClickListener { openSheet() }
         if (!selfie) finder.setOnClickListener { closeSheet() }
         onFold = { f -> arrange(f) }
-        if (selfie) {   // viewfinder as tall as it fits, mirrored; controls at its sides; a tap on the picture shoots
+        if (selfie) {   // the picture fills the display, mirrored, and a tap on it shoots; the rest is small and goes over it
+            // ponytail: filling hides part of the photo above and below (the photo keeps it): 8 % each with the whole display, 17 % while
+            // Samsung cuts the app above the lenses. Its own ⤢ button gives the rest; neither the window nor the theme's cutout mode does (Flip 7)
             onFold = null; onAngle = { a -> view.mirror = a > 20 }   // closed, the camera already delivers a mirrored picture
-            // the look goes beside the lenses, in the strip they leave free
-            val strip = FrameLayout(this).apply { addView(chip, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER)) }
-            col.setOnApplyWindowInsetsListener { _, insets ->
-                val cut = insets.displayCutout; val up = cut == null || cut.boundingRectBottom.isEmpty; val hole = cut?.run { if (up) boundingRectTop else boundingRectBottom } ?: android.graphics.Rect()
-                val w = resources.displayMetrics.widthPixels; val left = hole.left > w - hole.right   // the wider side
-                strip.setPadding(if (left || hole.isEmpty) 8.dp else hole.right + 8.dp, 6.dp, if (left) w - hole.left + 8.dp else 8.dp, 6.dp)
-                col.removeView(strip); col.addView(strip, if (up) 0 else 1, LinearLayout.LayoutParams(-1, maxOf(hole.height(), 60.dp))); insets
-            }
             top.removeAllViews(); bottom.removeAllViews()
-            val line = LinearLayout(this); finderArea.setPadding(0, 2.dp, 0, 4.dp)
-            fun side(vararg v: View) = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; v.forEach { addView(it, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 10.dp, 0, 10.dp) }) }
-                line.addView(this, LinearLayout.LayoutParams(0, -1, 1f))
+            finderArea.setPadding(0, 0, 0, 0); col.addView(finderArea, LinearLayout.LayoutParams(-1, -1))
+            val strip = LinearLayout(this).apply { gravity = Gravity.CENTER; for (v in listOf(chip, mix, timer, thumb)) addView(v, LinearLayout.LayoutParams(-2, -2)) }
+            root.addView(strip); root.addView(news)
+            col.setOnApplyWindowInsetsListener { _, insets ->   // the controls go beside the lenses, the messages at the opposite edge
+                val cut = insets.displayCutout; val up = cut != null && !cut.boundingRectTop.isEmpty; val hole = cut?.run { if (up) boundingRectTop else boundingRectBottom } ?: android.graphics.Rect()
+                val w = resources.displayMetrics.widthPixels; val left = hole.isEmpty || hole.left > w - hole.right   // the wider side
+                val edge = if (up) Gravity.TOP else Gravity.BOTTOM; val far = if (up) Gravity.BOTTOM else Gravity.TOP
+                strip.layoutParams = FrameLayout.LayoutParams(if (hole.isEmpty) -1 else if (left) hole.left else w - hole.right, maxOf(hole.height(), 60.dp), edge or if (left) Gravity.START else Gravity.END)
+                news.layoutParams = FrameLayout.LayoutParams(-2, -2, far or Gravity.CENTER_HORIZONTAL).apply { setMargins(12.dp, 10.dp, 12.dp, 10.dp) }; insets
             }
-            side(mix, timer); line.addView(finderArea, LinearLayout.LayoutParams(-2, -1)); side(shutter, thumb)
-            shutter.layoutParams = LinearLayout.LayoutParams(60.dp, 60.dp).apply { bottomMargin = 20.dp }
-            col.addView(line, LinearLayout.LayoutParams(-1, 0, 1f))
+            say("Toca la imagen o muestra la palma ✋", "")
             finder.setOnClickListener { shoot?.invoke() }
         } else { col.addView(finderArea); arrange(fold); if (fold > 0) root.post { onFold?.invoke(fold) } }   // again once the insets are known
         showChip(); showMix()
@@ -1208,7 +1216,7 @@ class MainActivity : Activity() {
         if (msg != null) { Log.i(TAG, msg); runOnUiThread { status.text = msg; status.visibility = View.VISIBLE } }
     }
 
-    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); if (palmOf.isInitialized()) palmOf.value.release(); cap?.let { c -> camWork.execute { c.release() } }; camWork.shutdown(); worker.shutdown(); super.onDestroy() }
+    override fun onDestroy() { if (!intent.hasExtra("input") && !intent.hasExtra("mode")) cover.release(); if (palmOf.isInitialized()) palmOf.value.release(); cap?.let { c -> camWork.execute { c.release() } }; worker.shutdown(); super.onDestroy() }
 
     private fun runAdb() {
         val tv = TextView(this).apply { textSize = 12f; setPadding(32, 120, 32, 32); text = "Revelando…" }

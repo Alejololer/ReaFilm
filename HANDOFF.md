@@ -4,13 +4,17 @@ Para retomar en otro dispositivo sin acordarse de todo. Detalle de cada cambio d
 
 ## Estado al 21-12-2026, noche (lo más reciente; manda sobre lo de abajo)
 
-**22-12: interfaz rehecha, en `main` e instalada en el teléfono, sin publicar** (el Release sigue siendo la 0.3 anterior):
+**22-12, después de publicar la [0.4](https://github.com/Alejololer/ReaFilm/releases/tag/v0.4)** (en `main` e instalado, falta publicarlo):
+- **Teléfono cerrado:** la imagen llena la pantalla, se dispara tocándola, y los controles van pequeños encima. Samsung recorta la app por encima de los lentes hasta que se toca su botón ⤢; ni el modo de la ventana ni el del tema lo evitan. Falta ver la pantalla completa tras tocar ⤢.
+- **Corregido, y presente en la 0.4:** al abrir con el teléfono cerrado, Android puede crear la actividad dos veces y la vieja le quitaba la cámara a la nueva (visor negro). Ahora `camWork` es único para toda la app. 8 de 8 aperturas con foto.
+
+**22-12: interfaz rehecha, publicada como 0.4:**
 - Un solo concepto: **Presets | Personalizado**, desde la barra "Cambiar". Ya no hay rollos, contador de 36 ni palanca. Se quitaron 7 variantes de fábrica (Noche neón, Cálido…).
 - "Tipo de luz" (antes laboratorio) está en Ajustes; si no es automática, la cámara lo avisa.
 - "Mezclar dos fotos" (antes "pasar la foto a mano") se activa a propósito, deja una sola foto y se apaga sola. La clave vieja `manualWind` se ignora. Si la app se cierra a mitad, la primera foto se revela sola.
 - Texto sin jerga: el dueño no es fotógrafo; cada término se cambia o se explica.
-- Falta probar: teléfono cerrado de verdad (y su gesto de volver), palma real, permiso de cámara denegado, revelado en la PC con esta interfaz.
-- Al publicar: subir `versionCode`/`versionName`, rehacer el Release y corregir en el caso de estudio la frase de "doblarlo puede pasar la foto".
+- Confirmado en el teléfono cerrado de verdad: controles, volver, palma derecha. Falta: palma de lado, permiso de cámara denegado y revelado en la PC con esta interfaz.
+- Al publicar: subir `versionCode`/`versionName`, firmar con la misma clave y rehacer el Release.
 
 **App 0.3, probada en el Z Flip 7:** halo físico, laboratorio fiel, acopladores entre capas, ejemplos rehechos. Funciones nuevas (`Flip.kt`, `MainActivity.kt`): pantalla externa con visor, cuenta atrás y foto; modo mesa y visor de cintura; pasar la foto con la palanca o la bisagra; doble exposición si no la pasas (solo en el teléfono, no en la PC); temporizador; volumen como disparador; RAW a Descargas; diseño para el teléfono cerrado (visor en espejo, tocar = disparar).
 
