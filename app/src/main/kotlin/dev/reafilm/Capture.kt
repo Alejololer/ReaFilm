@@ -1,5 +1,12 @@
 package dev.reafilm
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.util.Log
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.ln
 import android.content.Context
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCaptureSession
@@ -146,14 +153,18 @@ class Capture(private val ctx: Context) {
         val res = List(3) { results.poll(5, SECONDS) ?: error("sin resultado de captura") }
         val imgs = List(3) { images.poll(5, SECONDS) ?: error("sin imagen RAW") }
         val report = StringBuilder("cámara $id  RAW_SENSOR ${rawSize.width}x${rawSize.height}\n")
+        val rs = imgs.map { img -> res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == img.timestamp } }
+        val raws = imgs.map(::bayer); imgs[2].close()
+        mirrored = isMirrored(raws[0]); if (mirrored) raws.forEach(::unmirror)
         jpegs.poll(5, SECONDS)?.let { j ->
             val b = j.planes[0].buffer; val bytes = ByteArray(b.remaining()).also(b::get); j.close()
-            File(dir, "$name.jpg").writeBytes(bytes)
+            File(dir, "$name.jpg").outputStream().use { o ->
+                if (!mirrored) o.write(bytes) else BitmapFactory.decodeByteArray(bytes, 0, bytes.size).let { s ->
+                    Bitmap.createBitmap(s, 0, 0, s.width, s.height, Matrix().apply { postScale(-1f, 1f) }, true).compress(Bitmap.CompressFormat.JPEG, 95, o) }
+            }
             report.appendLine("$name.jpg: JPEG del teléfono ${jpegSize.width}x${jpegSize.height}")
         } ?: report.appendLine("sin JPEG del teléfono")
-        val rs = imgs.map { img -> res.first { it.get(CaptureResult.SENSOR_TIMESTAMP) == img.timestamp } }
         // What tools/dng2bayer.py makes on the PC, straight from Camera2: the engine's input, so the phone develops alone.
-        val raws = imgs.map(::bayer); imgs[2].close()
         val meta = meta(rs[0], rs[1])
         val luces = lights(raws[1], raws[2], rs[1], rs[2], meta)
         // no measurement: a lamp is about as bright in every scene, so further past the clip level the darker it is
@@ -169,7 +180,7 @@ class Capture(private val ctx: Context) {
             out.outputStream().use { o ->
                 DngCreator(ch, r).setOrientation(orientation()).apply {
                     if (luces != null) setDescription(String.format(java.util.Locale.ROOT, "ReaFilm luces=%.1f", luces))   // travels with the RAW
-                }.writeImage(o, imgs[k])
+                }.run { if (mirrored) writeByteBuffer(o, rawSize, ByteBuffer.wrap(raws[k]), 0) else writeImage(o, imgs[k]) }
             }
             imgs[k].close()
             report.appendLine("${out.name}: ${r.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.div(1e6)} ms  ISO ${r.get(CaptureResult.SENSOR_SENSITIVITY)}")
@@ -202,6 +213,42 @@ class Capture(private val ctx: Context) {
         val out = ByteArray(w * h * 2)
         for (y in 0 until h) { b.position(y * p.rowStride); b.get(out, y * w * 2, w * 2) }
         return out
+    }
+
+    /** The last shot came mirrored and was put right: the picture then hangs 180 degrees from [sensorOrientation]. */
+    @Volatile var mirrored = false; private set
+
+    /** With a Z Flip closed, the back camera delivers its frames mirrored (seen on a Z Flip 7) but still declares the
+     *  usual colour pattern: reds and blues land on green pixels. The two green sites of a cell always read alike, so
+     *  if the other two do and the declared greens do not, the frame is mirrored.
+     *  ponytail: assumes the columns are the reversed axis (RGGB for GRBG); reversed rows would need the JPEG to tell. */
+    private fun isMirrored(a: ByteArray): Boolean {
+        val w = rawSize.width; val h = rawSize.height
+        val arr = ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT)
+        val outerGreen = arr == 1 || arr == 2   // GRBG, GBRG: greens at 0 and 3; RGGB, BGGR: at 1 and 2
+        fun px(x: Int, y: Int) = ((a[(y * w + x) * 2].toInt() and 255) or ((a[(y * w + x) * 2 + 1].toInt() and 255) shl 8)).toDouble()
+        var outer = 0.0; var inner = 0.0
+        for (by in 0 until 12) for (bx in 0 until 16) {
+            val s = DoubleArray(4)
+            for (j in 0 until 16) for (i in 0 until 16) {
+                val x = (bx * w / 16 + i * w / 256) and 1.inv(); val y = (by * h / 12 + j * h / 192) and 1.inv()
+                s[0] += px(x, y); s[1] += px(x + 1, y); s[2] += px(x, y + 1); s[3] += px(x + 1, y + 1)
+            }
+            outer += abs(ln((s[0] + 1) / (s[3] + 1))); inner += abs(ln((s[1] + 1) / (s[2] + 1)))
+        }
+        val greens = (if (outerGreen) outer else inner) / 192; val others = (if (outerGreen) inner else outer) / 192
+        Log.i(TAG, "patrón del sensor: verdes %.3f, otros %.3f".format(greens, others))
+        return greens > 0.03 && greens > 3 * others
+    }
+
+    private fun unmirror(a: ByteArray) {
+        val w = rawSize.width
+        for (y in 0 until rawSize.height) {
+            var l = y * w * 2; var r = l + (w - 1) * 2
+            while (l < r) {
+                val p = a[l]; val q = a[l + 1]; a[l] = a[r]; a[l + 1] = a[r + 1]; a[r] = p; a[r + 1] = q; l += 2; r -= 2
+            }
+        }
     }
 
     private fun ev(x: TotalCaptureResult) = x.get(CaptureResult.SENSOR_EXPOSURE_TIME)!! * x.get(CaptureResult.SENSOR_SENSITIVITY)!!.toDouble()
@@ -292,7 +339,7 @@ class Capture(private val ctx: Context) {
     }
 
     /** Phone held upright (the app is portrait-only). */
-    private fun orientation() = when (ch.get(CameraCharacteristics.SENSOR_ORIENTATION)) {
+    private fun orientation() = when (((ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0) + if (mirrored) 180 else 0) % 360) {
         90 -> ExifInterface.ORIENTATION_ROTATE_90
         180 -> ExifInterface.ORIENTATION_ROTATE_180
         270 -> ExifInterface.ORIENTATION_ROTATE_270

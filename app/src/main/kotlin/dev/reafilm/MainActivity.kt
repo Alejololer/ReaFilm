@@ -550,13 +550,14 @@ class MainActivity : Activity() {
             click.play(MediaActionSound.SHUTTER_CLICK); shutter.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             ObjectAnimator.ofFloat(lever, "rotation", 0f, -35f).setDuration(250).start()   // lever: frame in use
             val rc = recipe; val md = mode; val cr = md == "cristal"
-            val rot = (c.sensorOrientation + deviceDeg) % 360   // back camera: sensor orientation + how the phone is held
+            var rot = (c.sensorOrientation + deviceDeg) % 360   // back camera: sensor orientation + how the phone is held
             status.visibility = View.VISIBLE
             status.text = when (md) { "cristal" -> "Revelando cristal por cristal… (beta, tarda)"; "pc" -> "Revelando en la PC…"; else -> "Revelando…" }
             Thread {
                 val name = "foto_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 report {
-                    c.shoot(name); if (under != null) c.overlay(under, name); last = name
+                    c.shoot(name); if (c.mirrored) rot = (rot + 180) % 360
+                    if (under != null) c.overlay(under, name); last = name
                     val t0 = System.nanoTime()
                     File(dir, "$name.recipe.json").writeText(rc.toJson().put("rotation", rot).apply { if (under != null) put("sobre", under) }.toString())
                     var where = ""
